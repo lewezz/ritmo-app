@@ -19,6 +19,8 @@ pub struct EventDraft {
     pub timezone: Tz,
     pub kind: EventKind,
     pub details: String,
+    /// Remind the user this long before the start.
+    pub remind_minutes: Option<u16>,
 }
 
 /// An appointment or a time block. Overlapping others is allowed.
@@ -48,6 +50,7 @@ mod tests {
             timezone: chrono_tz::Europe::Madrid,
             kind: EventKind::Fixed,
             details: String::new(),
+            remind_minutes: None,
         };
         let event = CalendarEvent::create(EventId::random(), draft.clone(), now);
         let archived = event.archive(now).unwrap();

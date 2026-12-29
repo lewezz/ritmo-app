@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use chrono::{NaiveTime, SubsecRound, Utc};
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::runtime::AnyObject;
 use objc2::{msg_send, sel};
@@ -15,9 +16,11 @@ use objc2_app_kit::{
     NSBitmapImageFileType, NSEvent, NSEventModifierFlags, NSEventType, NSText, NSView, NSWindow,
 };
 use objc2_foundation::{NSDictionary, NSIndexSet, NSPoint, NSString};
-use ritmo_core::{InboxState, TaskState};
+use ritmo_app::Command;
+use ritmo_core::{InboxState, TaskDraft, TaskState, Title};
 
 use crate::controller::{Controller, with_controller};
+use crate::notifications::Permission;
 use crate::presenter::CardButton;
 use crate::sheet::Sheet;
 use crate::strings;
@@ -44,6 +47,9 @@ pub fn start(phase: &str, output: PathBuf) {
         "write" => write_steps(output),
         "read" => read_steps(output),
         "fail" => fail_steps(output),
+        "remind" => remind_steps(),
+        "delivered" => delivered_steps(),
+        "clean" => vec![clean()],
         other => {
             eprintln!("SMOKE unknown phase {other}");
             std::process::exit(2);
@@ -152,6 +158,19 @@ fn shortcut_with(c: &Controller, text: &str, extra: NSEventModifierFlags) -> boo
     };
     key(&ui.window, text, NSEventModifierFlags::Command | extra)
         .is_some_and(|event| menu.performKeyEquivalent(&event))
+}
+
+/// Some keys only work in the window that has the keyboard, and the system does
+/// not take it from a person using another app. Then it is said, not faked.
+fn has_keyboard(window: &NSWindow, what: &str) -> bool {
+    if !window.isKeyWindow() {
+        window.makeKeyWindow();
+    }
+    let has = window.isKeyWindow();
+    if !has {
+        println!("SKIP {what}: another app has the keyboard");
+    }
+    has
 }
 
 fn select_first(c: &Controller) -> bool {
@@ -366,6 +385,9 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
                 return false;
             };
             e.title.setStringValue(&NSString::from_str("Pay the bill"));
+            if !has_keyboard(&e.frame.window, "Return") {
+                return save_sheet(c);
+            }
             key(&e.frame.window, "\r", NSEventModifierFlags::empty())
                 .is_some_and(|event| e.frame.window.performKeyEquivalent(&event))
         }),
@@ -567,20 +589,74 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
             c.sheet().is_none() && row_titles(c) == [strings::PROJECT_NOTES, "40 boxes, 30 × 30 cm"]
         }),
         shoot(&output, "13-project"),
-        // Undoing asks for the key window, and someone may be using the Mac.
-        step("the window has the keyboard", |c| {
+        step("⌘7 and a new routine", |c| {
+            shortcut(c, "7");
             let Some(ui) = c.ui() else { return false };
-            if !ui.window.isKeyWindow() {
-                NSApplication::sharedApplication(objc2::MainThreadOnly::mtm(c)).activate();
-                ui.window.makeKeyAndOrderFront(None);
-            }
-            ui.window.isKeyWindow()
+            // SAFETY: a nil sender is valid for performClick.
+            unsafe { ui.create.performClick(None) };
+            c.sheet().is_some()
         }),
+        step("save the routine with a reminder at 03:00", |c| {
+            let Some(sheet) = c.sheet() else { return false };
+            let Sheet::Routine(r) = &*sheet else {
+                return false;
+            };
+            r.cue
+                .setStringValue(&NSString::from_str("I finish breakfast"));
+            r.action.setStringValue(&NSString::from_str("review Today"));
+            r.set_reminder(NaiveTime::from_hms_opt(3, 0, 0).unwrap_or_default());
+            true
+        }),
+        shoot(&output, "14-routine"),
+        step("send the routine", save_sheet),
+        step("permission is asked and answered", |c| {
+            c.sheet().is_none() && c.notifications().permission() == Permission::Allowed
+        }),
+        step("one reminder for each day is pending", |c| {
+            routine_hours(c) == [3; 7]
+        }),
+        step("⌘E edits the routine", |c| {
+            select_first(c) && shortcut(c, "e") && c.sheet().is_some()
+        }),
+        step("move the reminder to 04:00", |c| {
+            let Some(sheet) = c.sheet() else { return false };
+            let Sheet::Routine(r) = &*sheet else {
+                return false;
+            };
+            r.set_reminder(NaiveTime::from_hms_opt(4, 0, 0).unwrap_or_default());
+            save_sheet(c)
+        }),
+        step("the reminders moved and were not duplicated", |c| {
+            c.sheet().is_none() && routine_hours(c) == [4; 7]
+        }),
+        step("Today shows the routine", |c| {
+            shortcut(c, "1");
+            let titles = row_titles(c);
+            titles.contains(&strings::TODAY_ROUTINES.to_owned())
+        }),
+        step("⌃⌘S skips it", |c| {
+            let row = row_titles(c).iter().position(|title| title.contains(" → "));
+            let (Some(ui), Some(row)) = (c.ui(), row) else {
+                return false;
+            };
+            let row = NSIndexSet::indexSetWithIndex(row);
+            ui.list.selectRowIndexes_byExtendingSelection(&row, false);
+            shortcut_with(c, "s", NSEventModifierFlags::Control)
+        }),
+        step("skipping leaves nothing pending", |c| {
+            c.snapshot()
+                .is_some_and(|s| s.records.len() == 1 && s.tasks.len() == 1)
+        }),
+        shoot(&output, "15-today-routine"),
+        // Undoing asks for the key window, and someone may be using the Mac.
         step(
             "⌘N focuses capture; ⌘Z undoes typing, not the task",
             |c| {
                 let focused = shortcut(c, "n");
                 let Some(ui) = c.ui() else { return false };
+                if !has_keyboard(&ui.window, "⌘Z while typing") {
+                    return focused;
+                }
                 type_text(&ui.window, "x");
                 let undone = shortcut(c, "z");
                 focused && undone && field(c).is_empty()
@@ -601,6 +677,69 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
             false
         }),
     ]
+}
+
+fn save_sheet(c: &Controller) -> bool {
+    let Some(sheet) = c.sheet() else { return false };
+    // SAFETY: a nil sender is valid for performClick.
+    unsafe { sheet.frame().save.performClick(None) };
+    true
+}
+
+/// Hours of the pending reminders of routines. Asks again for the next time.
+fn routine_hours(c: &Controller) -> Vec<isize> {
+    c.notifications().read_all();
+    let pending = c.notifications().pending.borrow();
+    let routines = pending
+        .iter()
+        .filter(|(key, _)| key.starts_with("routine:"));
+    routines.map(|(_, hour)| *hour).collect()
+}
+
+/// Leaves a reminder for some seconds later and quits.
+fn remind_steps() -> Vec<Step> {
+    vec![
+        step("reminders are allowed", |c| {
+            c.snapshot().is_some() && c.notifications().permission() == Permission::Allowed
+        }),
+        step("create a task with a reminder", |c| {
+            let Ok(title) = Title::new("Reminder of the smoke test") else {
+                return false;
+            };
+            let mut draft = TaskDraft::titled(title);
+            draft.remind_at = Some(Utc::now().trunc_subsecs(0) + chrono::Duration::seconds(6));
+            c.send(Command::CreateTask(draft))
+        }),
+        step("the reminder is pending", |c| {
+            c.notifications().read_all();
+            let pending = c.notifications().pending.borrow();
+            pending.iter().any(|(key, _)| key.starts_with("task:"))
+        }),
+    ]
+}
+
+fn delivered_steps() -> Vec<Step> {
+    vec![
+        step("the reminder arrived once while the app was closed", |c| {
+            c.notifications().read_all();
+            let delivered = c.notifications().delivered.borrow();
+            delivered
+                .iter()
+                .filter(|key| key.starts_with("task:"))
+                .count()
+                == 1
+        }),
+        clean(),
+    ]
+}
+
+/// Leaves nothing in the notification center of the user.
+fn clean() -> Step {
+    step("remove the reminders of the test", |c| {
+        c.notifications().remove_all();
+        c.notifications().read_all();
+        c.snapshot().is_some()
+    })
 }
 
 fn read_steps(output: PathBuf) -> Vec<Step> {

@@ -16,7 +16,7 @@ use ritmo_core::{Capacity, LocalDay, PlanMode, Task, TaskDraft, WorkHours};
 
 use crate::editor::{Editor, time_picker};
 use crate::event_editor::EventEditor;
-use crate::forms::{NoteEditor, ProjectEditor};
+use crate::forms::{NoteEditor, ProjectEditor, RoutineEditor};
 use crate::window::{activate, fill, label, spacer, stack};
 use crate::{strings, system};
 
@@ -28,6 +28,7 @@ pub enum Sheet {
     Event(EventEditor),
     Note(NoteEditor),
     Project(ProjectEditor),
+    Routine(RoutineEditor),
     Adjust(Adjust),
     Stuck(Stuck),
 }
@@ -39,6 +40,7 @@ impl Sheet {
             Sheet::Event(sheet) => &sheet.frame,
             Sheet::Note(sheet) => &sheet.frame,
             Sheet::Project(sheet) => &sheet.frame,
+            Sheet::Routine(sheet) => &sheet.frame,
             Sheet::Adjust(sheet) => &sheet.frame,
             Sheet::Stuck(sheet) => &sheet.frame,
         }
@@ -51,6 +53,7 @@ impl Sheet {
             Sheet::Event(sheet) => sheet.command(),
             Sheet::Note(sheet) => sheet.command(),
             Sheet::Project(sheet) => sheet.command(),
+            Sheet::Routine(sheet) => sheet.command(),
             Sheet::Adjust(sheet) => sheet.command(),
             Sheet::Stuck(sheet) => sheet.command(),
         }
@@ -61,6 +64,7 @@ impl Sheet {
         match self {
             Sheet::Task(sheet) => sheet.refresh(),
             Sheet::Event(sheet) => sheet.refresh(),
+            Sheet::Routine(sheet) => sheet.refresh(),
             Sheet::Note(_) | Sheet::Project(_) => {}
             Sheet::Adjust(sheet) => sheet.refresh(),
             Sheet::Stuck(sheet) => sheet.refresh(),

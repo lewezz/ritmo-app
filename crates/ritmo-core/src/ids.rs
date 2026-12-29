@@ -52,3 +52,7 @@ id_type!(
     /// Stable identifier of a project.
     ProjectId
 );
+id_type!(
+    /// Stable identifier of a routine.
+    RoutineId
+);

@@ -1,10 +1,11 @@
-use chrono::NaiveDate;
+use chrono::{Duration, NaiveDate};
 use chrono_tz::Tz;
 use ritmo_core::{
     CalendarEvent, Capacity, CapturedText, DailyPlan, DomainError, EventDraft, EventId, InboxItem,
     InboxItemId, LocalDay, Note, NoteDraft, NoteId, PlanItem, PlanItemState, PlanMode,
     PlanningInput, PlanningProposal, Project, ProjectDraft, ProjectId, ProjectState, Record,
-    Revision, Task, TaskDraft, TaskId, TaskState, Timestamp, WorkHours, is_available, propose,
+    Revision, Routine, RoutineDraft, RoutineId, RoutineMark, RoutineRecord, Task, TaskDraft,
+    TaskId, TaskState, Timestamp, WorkHours, is_available, propose,
 };
 
 use crate::{AnyRecord, AppError, Clock, PlanChange, Records, Repository, RepositoryError};
@@ -13,6 +14,8 @@ use crate::{AnyRecord, AppError, Clock, PlanChange, Records, Repository, Reposit
 const DEFAULT_CAPACITY_MINUTES: u32 = 120;
 /// Dates without use after which coming back is made easier. Product hypothesis.
 const RETURN_AFTER_DAYS: i64 = 3;
+/// How far back the snapshot remembers what was said about routines.
+const RECORD_DAYS: i64 = 7;
 
 /// What the last undoable action was, so the UI can name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +28,8 @@ pub enum UndoKind {
     CreateEvent,
     CreateNote,
     CreateProject,
+    CreateRoutine,
+    MarkRoutine,
     /// Of any kind of record.
     Edit,
     CompleteProject,
@@ -64,6 +69,9 @@ pub struct Snapshot {
     pub events: Vec<CalendarEvent>,
     pub notes: Vec<Note>,
     pub projects: Vec<Project>,
+    pub routines: Vec<Routine>,
+    /// Of the last seven dates, today included.
+    pub records: Vec<RoutineRecord>,
     pub today: Today,
     pub undo: Option<UndoKind>,
 }
@@ -79,6 +87,13 @@ enum Reversal {
     RestoreTask(Task, Option<PlanChange>),
     RestorePlan(PlanChange),
     RestoreRecord(AnyRecord),
+    /// Puts back what was said, if it still says `expected`.
+    RestoreMark {
+        routine: RoutineId,
+        date: NaiveDate,
+        expected: Option<RoutineMark>,
+        before: Option<RoutineRecord>,
+    },
     RevertConversion {
         item: InboxItem,
         task: TaskId,
@@ -119,6 +134,7 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
         let tasks = self.repository.tasks()?;
         let events = self.repository.all()?;
         let projects = self.repository.all()?;
+        let since = self.local_date() - Duration::days(RECORD_DAYS - 1);
         Ok(Snapshot {
             now,
             inbox: self.repository.inbox_items()?,
@@ -127,6 +143,8 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
             events,
             notes: self.repository.all()?,
             projects,
+            routines: self.repository.all()?,
+            records: self.repository.routine_records(since)?,
             undo: self.undo.last().map(|entry| entry.kind),
         })
     }
@@ -270,6 +288,45 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
 
     pub fn create_project(&mut self, draft: ProjectDraft) -> Result<ProjectId, AppError> {
         self.create(UndoKind::CreateProject, ProjectId::random(), draft)
+    }
+
+    pub fn create_routine(&mut self, draft: RoutineDraft) -> Result<RoutineId, AppError> {
+        self.create(UndoKind::CreateRoutine, RoutineId::random(), draft)
+    }
+
+    /// Notes whether a routine was done on a date, or with `None` forgets it.
+    /// It has no other consequence: nothing is owed for a skipped one.
+    pub fn mark_routine(
+        &mut self,
+        id: RoutineId,
+        date: NaiveDate,
+        mark: Option<RoutineMark>,
+    ) -> Result<(), AppError> {
+        let routine: Routine = self.repository.get(id)?.ok_or(AppError::NotFound)?;
+        let records = self.repository.routine_records(date)?;
+        let before = records
+            .into_iter()
+            .find(|record| record.routine == id && record.date == date);
+        let expected = before.map(|record| record.mark);
+        if routine.archived || date > self.local_date() || expected == mark {
+            return Err(DomainError::InvalidTransition.into());
+        }
+        let new = mark.map(|mark| RoutineRecord {
+            routine: id,
+            date,
+            mark,
+            recorded_at: self.clock.now(),
+        });
+        self.repository
+            .change_routine_record(id, date, expected, new.as_ref())?;
+        let reversal = Reversal::RestoreMark {
+            routine: id,
+            date,
+            expected: mark,
+            before,
+        };
+        self.push(UndoKind::MarkRoutine, 0, reversal);
+        Ok(())
     }
 
     /// Completes or reopens a project. Its tasks stay as they are.
@@ -505,12 +562,23 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
                 AnyRecord::Event(r) => repository.update(&r.archive(now)?, revision)?,
                 AnyRecord::Note(r) => repository.update(&r.archive(now)?, revision)?,
                 AnyRecord::Project(r) => repository.update(&r.archive(now)?, revision)?,
+                AnyRecord::Routine(r) => repository.update(&r.archive(now)?, revision)?,
             },
             Reversal::RestoreRecord(before) => match before {
                 AnyRecord::Event(r) => repository.update(r, revision)?,
                 AnyRecord::Note(r) => repository.update(r, revision)?,
                 AnyRecord::Project(r) => repository.update(r, revision)?,
+                AnyRecord::Routine(r) => repository.update(r, revision)?,
             },
+            Reversal::RestoreMark {
+                routine,
+                date,
+                expected,
+                before,
+            } => {
+                let before = before.as_ref();
+                repository.change_routine_record(*routine, *date, *expected, before)?;
+            }
             Reversal::RevertToItem { item, record } => {
                 repository.revert_to_item(item, revision, record)?;
             }

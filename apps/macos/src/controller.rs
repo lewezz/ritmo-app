@@ -18,18 +18,23 @@ use objc2_app_kit::{
     NSApplicationDelegate, NSApplicationTerminateReply, NSColor, NSControl,
     NSControlTextEditingDelegate, NSMenuItem, NSMenuItemValidation, NSModalResponse, NSTableColumn,
     NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSText, NSTextField,
-    NSTextFieldDelegate, NSTextView, NSView,
+    NSTextFieldDelegate, NSTextView, NSView, NSWorkspace,
 };
-use objc2_foundation::{NSIndexSet, NSInteger, NSNotification, NSObject, NSString, NSUndoManager};
+use objc2_foundation::{
+    NSIndexSet, NSInteger, NSNotification, NSObject, NSString, NSURL, NSUndoManager,
+};
 use ritmo_app::{
     AppError, Command, Event, RecordId, RepositoryError, Snapshot, SystemClock, Worker,
 };
-use ritmo_core::{LocalDay, ProjectId, ProjectState, TimeSpan, Timestamp, local_instant};
+use ritmo_core::{
+    LocalDay, ProjectId, ProjectState, RoutineMark, TimeSpan, Timestamp, local_instant,
+};
 use ritmo_storage::SqliteRepository;
 
 use crate::editor::Editor;
 use crate::event_editor::EventEditor;
-use crate::forms::{NoteEditor, ProjectEditor};
+use crate::forms::{NoteEditor, ProjectEditor, RoutineEditor};
+use crate::notifications::{Notice, Notifications, Permission};
 use crate::presenter::{self, Action, CardButton, RowId, Screen, Section, View};
 use crate::sheet::{Adjust, Sheet, Stuck};
 use crate::system::{self, SystemDates};
@@ -66,6 +71,11 @@ pub struct Ivars {
     /// Last draft known to be in storage.
     stored_draft: RefCell<String>,
     quitting: Cell<bool>,
+    notifications: OnceCell<Notifications>,
+    /// Reminders the data asks for, whether they are allowed or not.
+    notices: RefCell<Vec<Notice>>,
+    /// The last command added some of them.
+    new_notices: Cell<bool>,
     /// True while the table is refreshed by the program, not by the user.
     refreshing: Cell<bool>,
 }
@@ -89,6 +99,7 @@ define_class!(
             let mtm = self.mtm();
             let app = NSApplication::sharedApplication(mtm);
             menu::install(&app, self, mtm);
+            self.notifications().read_permission();
             let ui = self.ivars().ui.get_or_init(|| MainWindow::new(self, mtm));
             self.select_section(Section::Today);
             self.render();
@@ -100,6 +111,8 @@ define_class!(
 
         #[unsafe(method(applicationDidBecomeActive:))]
         fn did_become_active(&self, _notification: &NSNotification) {
+            // The user may come back from allowing the reminders.
+            self.notifications().read_permission();
             // The date may have changed since the last time.
             if self.ivars().snapshot.borrow().is_some() {
                 self.send(Command::Refresh);
@@ -308,6 +321,23 @@ define_class!(
             });
         }
 
+        #[unsafe(method(newRoutine:))]
+        fn new_routine(&self, _sender: Option<&AnyObject>) {
+            self.create_in(Section::Routines);
+        }
+
+        #[unsafe(method(reminderSettings:))]
+        fn reminder_settings(&self, _sender: Option<&AnyObject>) {
+            if self.notifications().permission() == Permission::NotAsked {
+                return self.notifications().ask_permission();
+            }
+            // The same page the system opens from its own alerts.
+            let page = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+            if let Some(url) = NSURL::URLWithString(&NSString::from_str(page)) {
+                NSWorkspace::sharedWorkspace().openURL(&url);
+            }
+        }
+
         #[unsafe(method(closeProject:))]
         fn close_project(&self, _sender: Option<&AnyObject>) {
             self.ivars().project.set(None);
@@ -429,6 +459,9 @@ impl Controller {
                     capturing: RefCell::new(None),
                     stored_draft: RefCell::new(String::new()),
                     quitting: Cell::new(false),
+                    notifications: OnceCell::new(),
+                    notices: RefCell::default(),
+                    new_notices: Cell::new(false),
                     refreshing: Cell::new(false),
                 });
                 // SAFETY: the signature of NSObject's `init` is correct.
@@ -510,7 +543,7 @@ impl Controller {
     }
 
     /// Returns false if the worker is gone, in which case nothing will be saved.
-    fn send(&self, command: Command) -> bool {
+    pub fn send(&self, command: Command) -> bool {
         let worker = self.ivars().worker.borrow();
         worker.as_ref().is_some_and(|w| w.send(command).is_ok())
     }
@@ -574,12 +607,15 @@ impl Controller {
         });
         if same {
             self.ivars().snapshot.replace(Some(Rc::new(snapshot)));
+            // Time alone can also change which ones are left.
+            self.sync_reminders();
         } else {
             self.show_snapshot(snapshot);
         }
     }
 
     fn finished(&self, command: Command, result: Result<(), AppError>) {
+        let new_notices = self.ivars().new_notices.replace(false);
         match command {
             Command::Refresh => {}
             Command::SaveDraft(text) => self.draft_saved(text, result),
@@ -588,6 +624,11 @@ impl Controller {
                 (Ok(()), _) => {
                     self.close_sheet();
                     self.set_status(strings::SAVED, false);
+                    // The question of the system only makes sense here, when
+                    // the user has just asked for a reminder.
+                    if new_notices && self.notifications().permission() == Permission::NotAsked {
+                        self.notifications().ask_permission();
+                    }
                 }
                 (Err(error), Some(sheet)) => {
                     sheet.frame().show_error(&strings::not_saved(&error));
@@ -602,6 +643,70 @@ impl Controller {
                 Ok(()) => self.set_status(strings::SAVED, false),
                 Err(error) => self.set_status(&strings::not_saved(&error), true),
             },
+        }
+    }
+
+    // MARK: reminders
+
+    pub fn notifications(&self) -> &Notifications {
+        // Another profile must not replace the reminders of the real one, which
+        // share the identifier of the app. The smoke test has its own.
+        let enabled = self.ivars().data_dir.is_none() || cfg!(feature = "smoke");
+        self.ivars()
+            .notifications
+            .get_or_init(|| Notifications::new(enabled))
+    }
+
+    fn sync_reminders(&self) {
+        let Some(snapshot) = self.snapshot() else {
+            return;
+        };
+        let notices = presenter::notices(&snapshot, &SystemDates::new());
+        let before = self.ivars().notices.replace(notices.clone());
+        if notices.iter().any(|notice| !before.contains(notice)) {
+            self.ivars().new_notices.set(true);
+        }
+        self.notifications().sync(notices, snapshot.now);
+    }
+
+    /// Why the reminders asked for will not arrive, if that is so.
+    fn reminder_notice(&self) -> Option<&'static str> {
+        if self.ivars().notices.borrow().is_empty() {
+            return None;
+        }
+        match self.notifications().permission() {
+            Permission::Unavailable => Some(strings::REMINDERS_UNAVAILABLE),
+            Permission::NotAsked => Some(strings::REMINDERS_NOT_ASKED),
+            Permission::Denied => Some(strings::REMINDERS_DENIED),
+            Permission::Unknown | Permission::Allowed => None,
+        }
+    }
+
+    pub fn read_permission(&self) {
+        self.notifications().read_permission();
+    }
+
+    pub fn permission_read(&self, permission: Permission) {
+        if self.notifications().permission() != permission {
+            self.notifications().set_permission(permission);
+            self.sync_reminders();
+            self.render();
+        }
+    }
+
+    pub fn pending_read(&self, keys: Vec<String>) {
+        self.notifications().remove_stale(keys);
+    }
+
+    pub fn reminder_failed(&self) {
+        self.set_status(strings::REMINDER_FAILED, true);
+    }
+
+    /// The user opened a reminder.
+    pub fn open_today(&self) {
+        if let Some(ui) = self.ui() {
+            ui.window.makeKeyAndOrderFront(None);
+            self.select_section(Section::Today);
         }
     }
 
@@ -840,6 +945,23 @@ impl Controller {
             (Action::Reopen, RowId::Project(id)) => {
                 Command::SetProjectState(id, ProjectState::Active)
             }
+            (Action::Edit, RowId::Routine(id)) => {
+                if let Some(routine) = snapshot.routines.iter().find(|r| r.id == id) {
+                    let editor = RoutineEditor::new(Some(routine), self, self.mtm());
+                    self.present(Sheet::Routine(editor));
+                }
+                return;
+            }
+            (Action::Complete, RowId::Routine(id)) => {
+                Command::MarkRoutine(id, today.date, Some(RoutineMark::Done))
+            }
+            (Action::Skip, RowId::Routine(id)) => {
+                Command::MarkRoutine(id, today.date, Some(RoutineMark::Skipped))
+            }
+            (Action::Reopen, RowId::Routine(id)) => Command::MarkRoutine(id, today.date, None),
+            (Action::Archive | Action::Unarchive, RowId::Routine(id)) => {
+                archive_command(action, RecordId::Routine(id))
+            }
             (Action::ConvertNote, RowId::Item(id)) => Command::ConvertToNote(id),
             (Action::Edit, RowId::Task(id)) => {
                 if let Some(task) = snapshot.tasks.iter().find(|task| task.id == id) {
@@ -895,6 +1017,7 @@ impl Controller {
             },
             Section::Notes => Sheet::Note(NoteEditor::new(None, project, projects, self, mtm)),
             Section::Projects => Sheet::Project(ProjectEditor::new(None, self, mtm)),
+            Section::Routines => Sheet::Routine(RoutineEditor::new(None, self, mtm)),
             Section::Today | Section::Inbox | Section::Tasks => {
                 Sheet::Task(Editor::create(project, projects, self, mtm))
             }
@@ -956,6 +1079,8 @@ impl Controller {
                 .ok()
                 .and_then(|i| Action::ALL.get(i));
             free && row_action.is_some_and(|a| self.target(*a).is_some())
+        } else if action == sel!(reminderSettings:) {
+            self.notifications().permission() != Permission::Unavailable
         } else if action == sel!(moveAgenda:) {
             free && self.agenda_moves()
         } else {
@@ -973,6 +1098,8 @@ impl Controller {
 
     fn show_snapshot(&self, snapshot: Snapshot) {
         self.ivars().snapshot.replace(Some(Rc::new(snapshot)));
+        // Before drawing, which says whether they will arrive.
+        self.sync_reminders();
         self.render();
     }
 
@@ -998,6 +1125,7 @@ impl Controller {
                 filter,
                 day: self.ivars().agenda_day.get(),
                 project: self.ivars().project.get(),
+                notice: self.reminder_notice(),
             };
             Rc::new(presenter::screen(&snapshot, view, &SystemDates::new()))
         });
@@ -1066,6 +1194,7 @@ impl Controller {
             Section::Agenda => strings::NEW_EVENT,
             Section::Notes => strings::NEW_NOTE,
             Section::Projects if !inside => strings::NEW_PROJECT,
+            Section::Routines => strings::NEW_ROUTINE,
             _ => strings::NEW_TASK,
         };
         ui.create.setTitle(&NSString::from_str(create));
@@ -1189,7 +1318,6 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Runs `work` with the controller. Only for code already on the main thread.
-#[cfg(feature = "smoke")]
 pub fn with_controller<T>(work: impl FnOnce(&Controller) -> T) -> Option<T> {
     CONTROLLER.with(|cell| cell.get().map(|controller| work(controller)))
 }

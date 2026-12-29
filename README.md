@@ -1,7 +1,7 @@
 # Ritmo
 
 Personal organizer for macOS: quick capture, inbox, tasks, agenda,
-projects, notes and a realistic daily plan.
+projects, notes, routines with local reminders and a realistic daily plan.
 Native Rust + AppKit, local SQLite data, no network and no accounts.
 
 Status and tests: [docs/ESTADO.md](docs/ESTADO.md). Specification (in Spanish):
@@ -35,16 +35,22 @@ file):
 sqlite3 ~/Library/Application\ Support/Ritmo/ritmo.sqlite3 ".backup '$HOME/Desktop/ritmo-backup.sqlite3'"
 ```
 
+### Reminders
+
+macOS asks for permission the first time you save something with a reminder. They arrive with
+the app closed. If you deny it, everything else works; change it in Ritmo › Reminder
+Settings. There are no reminders with `--data-dir` nor with `cargo run`.
+
 ### Shortcuts
 
 | Shortcut | Action | Shortcut | Action |
 |---|---|---|---|
-| ⌘N | Capture | ⌘1 … ⌘6 | Today / Inbox / Tasks / Agenda / Projects / Notes |
+| ⌘N | Capture | ⌘1 … ⌘7 | Sections, in the order of the sidebar |
 | Return / Esc | Save / leave the field | ⇧⌘N | New task |
 | ⌘T / ⇧⌘T / ⌃⇧⌘T | Make task / appointment / note | ⌥⌘N / ⌃⌘N | New appointment / note |
 | ⌘E / ⌘O | Edit / show project | ⌘B | Reserve time for a task |
 | ⌥⌘← / ⌥⌘→ | Previous / next dates | ⌥⌘T | Agenda: go to today |
-| ⌘D / ⌘R | Done / Reopen | ⌃⌘P | Postpone to tomorrow |
+| ⌘D / ⌃⌘S / ⌘R | Done / skip routine / reopen | ⌃⌘P | Postpone to tomorrow |
 | ⌃⌘T / ⌃⌘D | Add to / remove from Today | ⌥⌘↑ | Move priority up |
 | ⌘J | Hard to start | ⌘K | Adjust my plan |
 | ⌃⌘A / ⌃⌘R | Archive / Restore | ⌘Z | Undo |

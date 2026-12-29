@@ -17,6 +17,7 @@ use ritmo_core::{
 };
 
 use crate::editor::{date_picker, text_area};
+use crate::forms::Choice;
 use crate::sheet::{Frame, field, form_grid};
 use crate::window::{activate, spacer, stack};
 use crate::{presenter, strings, system};
@@ -27,6 +28,9 @@ enum Purpose {
     Convert(InboxItemId),
     Edit(EventId, Revision),
 }
+
+/// Offered in the menu. Product hypothesis.
+const REMIND_MINUTES: [u16; 7] = [0, 5, 10, 15, 30, 60, 1440];
 
 pub struct EventEditor {
     pub frame: Frame,
@@ -39,6 +43,7 @@ pub struct EventEditor {
     end: Retained<NSDatePicker>,
     /// Start before the last change, to move the end along with it.
     last_start: Cell<Timestamp>,
+    remind: Choice<Option<u16>>,
     details: Retained<NSTextView>,
 }
 
@@ -97,6 +102,9 @@ impl EventEditor {
         let kind = content.kind;
         let mut editor = Self::build(purpose, kind, heading, None, content.span, target, mtm);
         editor
+            .remind
+            .select(content.remind_minutes, strings::before_start);
+        editor
             .title
             .setStringValue(&NSString::from_str(content.title.as_str()));
         editor
@@ -135,6 +143,7 @@ impl EventEditor {
             timezone: unchanged.map_or_else(system::timezone, |o| o.timezone),
             kind: self.kind,
             details: self.details.string().to_string(),
+            remind_minutes: self.remind.get().flatten(),
         };
         Ok(match self.purpose {
             Purpose::Create => Command::CreateEvent(draft),
@@ -169,6 +178,9 @@ impl EventEditor {
         };
         let (start_row, end_row) = (row(&start), row(&end));
         let (details_scroll, details) = text_area(strings::FIELD_DETAILS, mtm);
+        let mut choices = vec![(strings::NO_REMINDER.to_owned(), None)];
+        choices.extend(REMIND_MINUTES.map(|n| (strings::before_start(n), Some(n))));
+        let remind = Choice::new(strings::FIELD_REMINDER, choices, None, mtm);
         let original = original.map(|text| {
             let label = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
             label.setMaximumNumberOfLines(4);
@@ -179,10 +191,11 @@ impl EventEditor {
         if let Some(original) = &original {
             rows.push((strings::FIELD_ORIGINAL, original));
         }
-        rows.extend::<[(&str, &NSView); 4]>([
+        rows.extend::<[(&str, &NSView); 5]>([
             (strings::FIELD_EVENT, &title),
             (strings::FIELD_START, &start_row),
             (strings::FIELD_END, &end_row),
+            (strings::FIELD_REMINDER, &remind.popup),
             (strings::FIELD_DETAILS, &details_scroll),
         ]);
         let grid = form_grid(&rows, mtm);
@@ -201,6 +214,7 @@ impl EventEditor {
             last_start: Cell::new(system::timestamp(&start.dateValue())),
             start,
             end,
+            remind,
             details,
         }
     }

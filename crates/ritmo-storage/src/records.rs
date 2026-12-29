@@ -4,13 +4,13 @@
 use ritmo_app::{AnyRecord, Records};
 use ritmo_core::{
     CapturedText, EventDraft, EventId, EventKind, NoteDraft, NoteId, ProjectDraft, ProjectId,
-    ProjectState, Record, Revision, TaskId, TimeSpan, Title,
+    ProjectState, Record, Revision, RoutineDraft, RoutineId, TaskId, TimeSpan, Title, Weekdays,
 };
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter};
 use uuid::Uuid;
 
-use crate::rows::{corrupt, instant, timezone, uuid};
+use crate::rows::{clock_time, corrupt, instant, timezone, uuid};
 use crate::{Result, SqliteRepository, exactly_one, storage_error};
 
 /// Columns of every table of records, after their own ones.
@@ -53,6 +53,7 @@ impl Content for EventDraft {
         "kind",
         "task_id",
         "details",
+        "remind_minutes",
     ];
     const ORDER: &'static str = "starts_at, ends_at, id";
 
@@ -69,6 +70,8 @@ impl Content for EventDraft {
             text(Some(kind)),
             text(task),
             text(Some(&self.details)),
+            self.remind_minutes
+                .map_or(Value::Null, |minutes| Value::Integer(minutes.into())),
         ]
     }
 
@@ -87,6 +90,7 @@ impl Content for EventDraft {
                 (other, _) => return Err(corrupt(id, format!("kind {other}"))),
             },
             details: get(row, "details")?,
+            remind_minutes: get(row, "remind_minutes")?,
         })
     }
 }
@@ -141,6 +145,48 @@ impl Content for ProjectDraft {
                 "completed" => ProjectState::Completed,
                 other => return Err(corrupt(id, format!("state {other}"))),
             },
+        })
+    }
+}
+
+impl Content for RoutineDraft {
+    const TABLE: &'static str = "routines";
+    const COLUMNS: &'static [&'static str] = &[
+        "cue_text",
+        "action_text",
+        "minimum_text",
+        "weekdays",
+        "local_time",
+        "remind",
+        "active",
+    ];
+
+    fn values(&self) -> Vec<Value> {
+        vec![
+            text(Some(self.cue.as_str())),
+            text(Some(self.action.as_str())),
+            text(self.minimum.as_ref()),
+            Value::Integer(self.weekdays.bits().into()),
+            text(self.time),
+            Value::Integer(self.remind.into()),
+            Value::Integer(self.active.into()),
+        ]
+    }
+
+    fn read(id: &str, row: &Row<'_>) -> Result<Self> {
+        let title = |column| {
+            let text: String = get(row, column)?;
+            Title::new(&text).map_err(|e| corrupt(id, e))
+        };
+        let time: Option<String> = get(row, "local_time")?;
+        Ok(Self {
+            cue: title("cue_text")?,
+            action: title("action_text")?,
+            minimum: get(row, "minimum_text")?,
+            weekdays: Weekdays::from_bits(get(row, "weekdays")?).map_err(|e| corrupt(id, e))?,
+            time: time.map(|time| clock_time(id, &time)).transpose()?,
+            remind: get(row, "remind")?,
+            active: get(row, "active")?,
         })
     }
 }
@@ -248,6 +294,7 @@ pub(crate) fn insert_any(tx: &Transaction<'_>, record: &AnyRecord) -> Result<()>
         AnyRecord::Event(event) => insert(tx, event),
         AnyRecord::Note(note) => insert(tx, note),
         AnyRecord::Project(project) => insert(tx, project),
+        AnyRecord::Routine(routine) => insert(tx, routine),
     }
 }
 
@@ -257,6 +304,7 @@ pub(crate) fn delete_any(tx: &Transaction<'_>, record: &AnyRecord) -> Result<()>
         AnyRecord::Event(r) => (EventDraft::TABLE, EventId::to_string(&r.id), r.revision),
         AnyRecord::Note(r) => (NoteDraft::TABLE, NoteId::to_string(&r.id), r.revision),
         AnyRecord::Project(r) => (ProjectDraft::TABLE, ProjectId::to_string(&r.id), r.revision),
+        AnyRecord::Routine(r) => (RoutineDraft::TABLE, RoutineId::to_string(&r.id), r.revision),
     };
     let sql = format!("DELETE FROM {table} WHERE id = ?1 AND revision = ?2");
     let deleted = tx.execute(&sql, params![id, revision]);

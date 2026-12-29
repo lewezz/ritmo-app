@@ -8,7 +8,7 @@ Updated: 2026-12-29
 | M1 — vertical flow | Implemented; criteria verified by automatic tests |
 | M2 — planner and Today | Implemented; criteria verified by automatic tests |
 | M3 — agenda and 0.1 | Implemented; criteria verified by automatic tests |
-| M4 — complete organisation | **In progress**: notes and projects done; routines, reminders, focus mode and review pending |
+| M4 — complete organisation | **In progress**: notes, projects, routines and reminders done; focus mode and review pending |
 
 Not labelled 0.1: M0 still needs its manual check, and nobody has tested the app by hand.
 
@@ -20,21 +20,29 @@ by `rusqlite` and `uuid`), not tested.
 
 ## Verified
 
-`scripts/check.sh`, all green: format, 99 tests, clippy with `-D warnings`, release
+`scripts/check.sh`, all green: format, 112 tests, clippy with `-D warnings`, release
 bundle signed ad hoc and smoke test.
 
-- **Domain (42):** rules, next step of a project, projects on hold, ranking, capacity, work hours, overlapping appointments,
+- **Domain (47):** rules, next step of a project, projects on hold,
+  weekdays, which reminders must be pending, ranking, capacity, work hours, overlapping appointments,
   midnight, clock changes (also at midnight), tasks that only fit in pieces, blocks that
   are not counted twice, and deadlines with a time.
-- **Presentation and forms (24).**
-- **Temporary SQLite (33):** migration from the first and third schemas, links between
-  projects, tasks and notes, inbox to note and back, reopening, atomicity with a
+- **Presentation and forms (29).**
+- **Temporary SQLite (36):** migration from the first and third schemas, links between
+  projects, tasks and notes, inbox to note and back,
+  routines without backlog, reopening, atomicity with a
   simulated failure, undo, conflicts, damaged file, conversion to appointment and back,
   and a whole day reopening the app between steps.
 - **Smoke:** real window with key events and menus, from an `.app`: capture, conversion,
   plan, work hours, time block, appointments with an overlap, moving through dates,
-  a project with a note,
+  a project with a note, a routine,
   `kill -9` and persistence, draft, failing storage, dark mode and normal quit.
+- **Reminders on this Mac** (smoke, provisional permission): seven pending for a daily
+  routine, still seven with the new time after editing, and a task reminder delivered once
+  while the app was closed.
+- Two smoke steps need the keyboard (Return in a form, ⌘Z while typing). If someone is using
+  another app they are reported as skipped. They passed in the first delivery of M4 and were
+  **skipped in the last run**.
 - **Offline:** the whole smoke flow also passes with the network denied by `sandbox-exec`, and the
   release app opens no sockets (checked with M3). The release app upgrades a database of the previous
   version without losing records.
@@ -48,6 +56,7 @@ inside the process and does not replace this:
 - [ ] Keyboard-only use, tab order and visible focus.
 - [ ] Look on screen. In the smoke pictures the sidebar selection is black; it seems an
       effect of drawing it off screen.
+- [ ] The permission alert of macOS, refusing it, and opening Ritmo from a notification.
 - [ ] Dead keys (´ + a), mouse, double click, and that headings cannot be selected.
 - [ ] Small window, full screen and long texts.
 - [ ] Alerts when the data cannot be opened (Try Again / Quit) and when the draft cannot
@@ -61,7 +70,9 @@ inside the process and does not replace this:
 - "Reserve Time" has no button in Tasks nor in the priorities: it is in the Item menu (⌘B).
 - One range of work hours per day, within the same date (no night shifts).
 - Without work hours, appointments are shown but not subtracted from the available time.
-- Events do not repeat and there are no reminders (M4).
+- Events do not repeat. Routines can only be marked for today.
+- The reminder of a routine follows the clock; if the app is not opened for four weeks after
+  marking one early, that weekday stops being reminded until it is opened.
 - The "Start" button of the card will come with focus mode (M4).
 - A project has no order of its own for its tasks, and notes have no formatting or search
   (search is M5).
@@ -70,5 +81,4 @@ inside the process and does not replace this:
 
 ## Next: rest of M4
 
-1. If-then routines and local reminders with UserNotifications.
-2. Focus mode and short weekly review.
+Focus mode and short weekly review.

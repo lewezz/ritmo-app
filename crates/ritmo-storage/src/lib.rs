@@ -10,7 +10,10 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use ritmo_app::{AnyRecord, PlanChange, Repository, RepositoryError};
-use ritmo_core::{Capacity, DailyPlan, InboxItem, InboxItemId, Revision, Task, TaskId, WorkHours};
+use ritmo_core::{
+    Capacity, DailyPlan, InboxItem, InboxItemId, Revision, RoutineId, RoutineMark, RoutineRecord,
+    Task, TaskId, WorkHours,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use rows::{RawItem, RawPlan, RawPlanItem, RawTask};
@@ -103,9 +106,9 @@ fn insert_task(tx: &Transaction<'_>, task: &Task) -> Result<()> {
     tx.execute(
         "INSERT INTO tasks (id, title, next_action, details, state, completed_at,
              estimate_minutes, due_date, due_timezone, created_at, updated_at, revision,
-             important, not_before_date, not_before_timezone, waiting_for, due_time, project_id)
+             important, not_before_date, not_before_timezone, waiting_for, due_time, project_id, remind_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-             ?18)",
+             ?18, ?19)",
         params![
             raw.id,
             raw.title,
@@ -124,7 +127,8 @@ fn insert_task(tx: &Transaction<'_>, task: &Task) -> Result<()> {
             raw.not_before_timezone,
             raw.waiting_for,
             raw.due_time,
-            raw.project_id
+            raw.project_id,
+            raw.remind_at
         ],
     )
     .map_err(storage_error)
@@ -310,7 +314,7 @@ impl Repository for SqliteRepository {
                          completed_at = ?6, estimate_minutes = ?7, due_date = ?8,
                          due_timezone = ?9, updated_at = ?10, revision = ?11, important = ?13,
                          not_before_date = ?14, not_before_timezone = ?15, waiting_for = ?16,
-                         due_time = ?17, project_id = ?18
+                         due_time = ?17, project_id = ?18, remind_at = ?19
                      WHERE id = ?1 AND revision = ?12",
                     params![
                         raw.id,
@@ -330,7 +334,8 @@ impl Repository for SqliteRepository {
                         raw.not_before_timezone,
                         raw.waiting_for,
                         raw.due_time,
-                        raw.project_id
+                        raw.project_id,
+                        raw.remind_at
                     ],
                 )
                 .map_err(storage_error)?;
@@ -403,6 +408,85 @@ impl Repository for SqliteRepository {
         self.write(|tx| {
             update_item(tx, item, expected_item)?;
             records::delete_any(tx, record)
+        })
+    }
+
+    fn routine_records(&self, from: NaiveDate) -> Result<Vec<RoutineRecord>> {
+        let mut statement = self
+            .connection
+            .prepare_cached(
+                "SELECT routine_id, local_date, state, recorded_at FROM routine_records
+                 WHERE local_date >= ?1 ORDER BY local_date, routine_id",
+            )
+            .map_err(storage_error)?;
+        let rows = statement
+            .query_map([from.to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(storage_error)?;
+        rows.map(|row| {
+            let (id, date, state, recorded_at) = row.map_err(storage_error)?;
+            Ok(RoutineRecord {
+                routine: RoutineId::from_uuid(rows::uuid(&id)?),
+                date: rows::date(&id, &date)?,
+                mark: match state.as_str() {
+                    "done" => RoutineMark::Done,
+                    "skipped" => RoutineMark::Skipped,
+                    other => return Err(rows::corrupt(&id, format!("state {other}"))),
+                },
+                recorded_at: rows::instant(&id, recorded_at)?,
+            })
+        })
+        .collect()
+    }
+
+    fn change_routine_record(
+        &mut self,
+        routine: RoutineId,
+        date: NaiveDate,
+        expected: Option<RoutineMark>,
+        new: Option<&RoutineRecord>,
+    ) -> Result<()> {
+        let name = |mark| match mark {
+            RoutineMark::Done => "done",
+            RoutineMark::Skipped => "skipped",
+        };
+        let (id, date) = (routine.to_string(), date.to_string());
+        self.write(|tx| {
+            let stored: Option<String> = tx
+                .query_row(
+                    "SELECT state FROM routine_records WHERE routine_id = ?1 AND local_date = ?2",
+                    params![id, date],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(storage_error)?;
+            if stored.as_deref() != expected.map(name) {
+                return Err(RepositoryError::Conflict);
+            }
+            let changed = match new {
+                Some(record) => tx.execute(
+                    "INSERT OR REPLACE INTO routine_records
+                         (routine_id, local_date, state, recorded_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        id,
+                        date,
+                        name(record.mark),
+                        record.recorded_at.timestamp_micros()
+                    ],
+                ),
+                None => tx.execute(
+                    "DELETE FROM routine_records WHERE routine_id = ?1 AND local_date = ?2",
+                    params![id, date],
+                ),
+            };
+            exactly_one(changed.map_err(storage_error)?)
         })
     }
 

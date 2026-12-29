@@ -5,6 +5,7 @@ mod editor;
 mod event_editor;
 mod forms;
 mod menu;
+mod notifications;
 mod presenter;
 mod sheet;
 #[cfg(feature = "smoke")]

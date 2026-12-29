@@ -1,13 +1,15 @@
 //! Decides what each screen shows. Pure: no AppKit types, so it is unit tested.
 
-use chrono::{Duration, NaiveDate};
+use chrono::{Duration, NaiveDate, Weekday};
 use ritmo_app::Snapshot;
 use ritmo_core::{
     CalendarEvent, DailyPlan, Due, EventId, EventKind, InboxItem, InboxItemId, InboxState, LeftOut,
     Note, NoteId, PROVISIONAL_MINUTES, PlanItemState, Project, ProjectId, ProjectState, Rank,
-    Suggestion, Task, TaskId, TaskState, TimeSpan, Timestamp, Title,
+    ReminderInput, ReminderSubject, Routine, RoutineId, RoutineMark, Suggestion, Task, TaskId,
+    TaskState, TimeSpan, Timestamp, Title, Weekdays, local_instant, reminders,
 };
 
+use crate::notifications::Notice;
 use crate::strings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,16 +20,18 @@ pub enum Section {
     Agenda,
     Projects,
     Notes,
+    Routines,
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
         Section::Today,
         Section::Inbox,
         Section::Tasks,
         Section::Agenda,
         Section::Projects,
         Section::Notes,
+        Section::Routines,
     ];
 
     pub fn title(self) -> &'static str {
@@ -38,6 +42,7 @@ impl Section {
             Section::Agenda => strings::AGENDA,
             Section::Projects => strings::PROJECTS,
             Section::Notes => strings::NOTES,
+            Section::Routines => strings::ROUTINES,
         }
     }
 
@@ -50,6 +55,7 @@ impl Section {
             Section::Agenda => "calendar",
             Section::Projects => "folder",
             Section::Notes => "note.text",
+            Section::Routines => "repeat",
         }
     }
 
@@ -66,6 +72,7 @@ impl Section {
                 strings::ARCHIVED,
             ],
             Section::Notes => &[strings::ACTIVE, strings::ARCHIVED],
+            Section::Routines => &[strings::ACTIVE, strings::PAUSED, strings::ARCHIVED],
         }
     }
 }
@@ -80,6 +87,8 @@ pub struct View {
     pub day: Option<NaiveDate>,
     /// Project shown instead of the list of projects.
     pub project: Option<ProjectId>,
+    /// Why the reminders the user asked for will not arrive.
+    pub notice: Option<&'static str>,
 }
 
 /// Dates each filter of the agenda shows at once. Zero if it has no dates.
@@ -95,6 +104,7 @@ pub fn agenda_step(filter: usize) -> i64 {
 pub enum RowId {
     Note(NoteId),
     Project(ProjectId),
+    Routine(RoutineId),
     Event(EventId),
     Item(InboxItemId),
     Task(TaskId),
@@ -127,6 +137,7 @@ pub enum Action {
     ConvertEvent,
     ConvertNote,
     Open,
+    Skip,
     Complete,
     Reopen,
     Edit,
@@ -141,11 +152,12 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 15] = [
+    pub const ALL: [Action; 16] = [
         Action::Convert,
         Action::ConvertEvent,
         Action::ConvertNote,
         Action::Open,
+        Action::Skip,
         Action::Complete,
         Action::Reopen,
         Action::Edit,
@@ -165,6 +177,7 @@ impl Action {
             Action::ConvertEvent => strings::CONVERT_EVENT,
             Action::ConvertNote => strings::CONVERT_NOTE,
             Action::Open => strings::OPEN_PROJECT,
+            Action::Skip => strings::SKIP,
             Action::Schedule => strings::SCHEDULE,
             Action::Complete => strings::COMPLETE,
             Action::Reopen => strings::REOPEN,
@@ -282,7 +295,10 @@ pub fn screen(snapshot: &Snapshot, view: View, dates: &dyn DateText) -> Screen {
         section, filter, ..
     } = view;
     match section {
-        Section::Today => today(snapshot, dates),
+        Section::Today => Screen {
+            caption: view.notice.unwrap_or_default().to_owned(),
+            ..today(snapshot, dates)
+        },
         Section::Inbox => inbox(snapshot, filter == 1, dates),
         Section::Tasks => tasks(snapshot, filter, dates),
         Section::Agenda => agenda(snapshot, view, dates),
@@ -297,7 +313,157 @@ pub fn screen(snapshot: &Snapshot, view: View, dates: &dyn DateText) -> Screen {
             }
         }
         Section::Notes => notes(snapshot, filter == 1, dates),
+        Section::Routines => routines(snapshot, view, dates),
     }
+}
+
+fn routines(snapshot: &Snapshot, view: View, dates: &dyn DateText) -> Screen {
+    let (empty, actions): (_, &[Action]) = match view.filter {
+        0 => (strings::EMPTY_ROUTINES, &[Action::Edit, Action::Archive]),
+        1 => (
+            strings::EMPTY_ROUTINES_PAUSED,
+            &[Action::Edit, Action::Archive],
+        ),
+        _ => (strings::EMPTY_ROUTINES_ARCHIVED, &[Action::Unarchive]),
+    };
+    let shown = |routine: &&Routine| match view.filter {
+        0 => !routine.archived && routine.content.active,
+        1 => !routine.archived && !routine.content.active,
+        _ => routine.archived,
+    };
+    let rows = in_order(snapshot.routines.iter().filter(shown)).map(|routine| {
+        let content = &routine.content;
+        let remind = content.remind.then(|| strings::WITH_REMINDER.to_owned());
+        Row {
+            subtitle: join([
+                Some(weekdays_text(content.weekdays)),
+                routine_facts(routine, snapshot, dates),
+                remind,
+            ]),
+            actions,
+            ..routine_row(routine)
+        }
+    });
+    Screen {
+        heading: None,
+        caption: view.notice.unwrap_or(strings::ROUTINES_CAPTION).to_owned(),
+        empty,
+        card: None,
+        rows: rows.collect(),
+    }
+}
+
+/// By time, and those without one at the end.
+fn in_order<'a>(routines: impl Iterator<Item = &'a Routine>) -> impl Iterator<Item = &'a Routine> {
+    let mut routines: Vec<_> = routines.collect();
+    routines.sort_by_key(|routine| {
+        let time = routine.content.time;
+        (time.is_none(), time, routine.created_at, routine.id)
+    });
+    routines.into_iter()
+}
+
+fn weekdays_text(days: Weekdays) -> String {
+    match days {
+        Weekdays::ALL => strings::EVERY_DAY.to_owned(),
+        Weekdays::WORKING => strings::WORKING_DAYS.to_owned(),
+        _ => {
+            let name = |day: Weekday| strings::WEEKDAYS[day.num_days_from_monday() as usize];
+            days.iter().map(name).collect::<Vec<_>>().join(", ")
+        }
+    }
+}
+
+/// Without subtitle nor actions: each list adds its own.
+fn routine_row(routine: &Routine) -> Row {
+    let content = &routine.content;
+    Row {
+        id: Some(RowId::Routine(routine.id)),
+        title: strings::routine(content.cue.as_str(), content.action.as_str()),
+        subtitle: String::new(),
+        actions: &[],
+    }
+}
+
+fn routine_facts(routine: &Routine, snapshot: &Snapshot, dates: &dyn DateText) -> Option<String> {
+    let content = &routine.content;
+    let today = &snapshot.today;
+    let time = content.time.map(|time| {
+        let at = local_instant(today.date, time, today.timezone);
+        strings::around(&dates.time(at))
+    });
+    let minimum = content.minimum.as_deref().map(strings::at_least);
+    let facts = join([time, minimum]);
+    (!facts.is_empty()).then_some(facts)
+}
+
+/// Those of today, with what the user said about them. Dates gone by are not
+/// mentioned: a routine that was not done leaves nothing pending.
+fn todays_routines(snapshot: &Snapshot, dates: &dyn DateText) -> Vec<Row> {
+    let date = snapshot.today.date;
+    let routines = snapshot.routines.iter().filter(|r| r.is_for(date));
+    let row = |routine: &Routine| {
+        let record = snapshot
+            .records
+            .iter()
+            .find(|record| record.routine == routine.id && record.date == date);
+        let (state, actions): (_, &[Action]) = match record.map(|record| record.mark) {
+            None => (None, &[Action::Complete, Action::Skip, Action::Edit]),
+            Some(RoutineMark::Done) => (Some(strings::DONE), &[Action::Reopen]),
+            Some(RoutineMark::Skipped) => {
+                (Some(strings::SKIPPED), &[Action::Complete, Action::Reopen])
+            }
+        };
+        Row {
+            subtitle: join([
+                state.map(str::to_owned),
+                routine_facts(routine, snapshot, dates),
+            ]),
+            actions,
+            ..routine_row(routine)
+        }
+    };
+    in_order(routines).map(row).collect()
+}
+
+/// The reminders that must be pending, with their text.
+pub fn notices(snapshot: &Snapshot, dates: &dyn DateText) -> Vec<Notice> {
+    let input = ReminderInput {
+        now: snapshot.now,
+        timezone: snapshot.today.timezone,
+        tasks: &snapshot.tasks,
+        events: &snapshot.events,
+        routines: &snapshot.routines,
+        records: &snapshot.records,
+    };
+    let text = |subject| match subject {
+        ReminderSubject::Task(id) => {
+            let task = snapshot.tasks.iter().find(|task| task.id == id)?;
+            let step = task.content.next_action.as_deref();
+            let title = task.content.title.as_str();
+            Some((title, step.map(strings::first_step).unwrap_or_default()))
+        }
+        ReminderSubject::Event(id) => {
+            let event = snapshot.events.iter().find(|event| event.id == id)?;
+            let start = dates.time(event.content.span.start());
+            Some((event.content.title.as_str(), strings::starts_at(&start)))
+        }
+        ReminderSubject::Routine(id) => {
+            let routine = snapshot.routines.iter().find(|r| r.id == id)?;
+            let content = &routine.content;
+            Some((content.action.as_str(), content.cue.as_str().to_owned()))
+        }
+    };
+    let found = reminders(&input).into_iter().filter_map(|reminder| {
+        let (title, body) = text(reminder.subject)?;
+        Some(Notice {
+            key: reminder.key,
+            time: reminder.time,
+            title: title.to_owned(),
+            body,
+        })
+    });
+    found.collect()
 }
 
 fn projects(snapshot: &Snapshot, filter: usize) -> Screen {
@@ -523,9 +689,17 @@ fn event_row(event: &CalendarEvent, snapshot: &Snapshot, dates: &dyn DateText) -
             Some(kind.to_owned()),
             done.then(|| strings::DONE.to_owned()),
             overlap.map(|other| strings::overlaps(other.content.title.as_str())),
+            reminder_before(event, snapshot),
         ]),
         actions: EVENT_ACTIONS,
     }
+}
+
+/// Only while it can still arrive.
+fn reminder_before(event: &CalendarEvent, snapshot: &Snapshot) -> Option<String> {
+    let minutes = event.content.remind_minutes.filter(|_| !event.archived)?;
+    let at = event.content.span.start() - Duration::minutes(minutes.into());
+    (at > snapshot.now).then(|| strings::reminder(&strings::before_start(minutes)))
 }
 
 /// Only the times within today or the listed day; with dates otherwise.
@@ -606,6 +780,12 @@ fn today(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
             actions: ATTENTION_ACTIONS,
             ..row
         });
+    }
+
+    let routines = todays_routines(snapshot, dates);
+    if !routines.is_empty() {
+        rows.push(Row::heading(strings::TODAY_ROUTINES));
+        rows.extend(routines);
     }
 
     let day = TimeSpan::of_day(today.date, today.timezone);
@@ -906,12 +1086,20 @@ fn due_text(due: &Due, snapshot: &Snapshot, dates: &dyn DateText) -> String {
 /// A row without actions: each list adds its own.
 fn task_row(task: &Task, snapshot: &Snapshot, dates: &dyn DateText) -> Row {
     let step = task.content.next_action.as_deref();
+    let reminder = task.content.remind_at.filter(|at| *at > snapshot.now);
+    let reminder = reminder
+        .filter(|_| task.state == TaskState::Open)
+        .map(|at| {
+            let day = dates.day(local_date(at, snapshot));
+            strings::reminder(&strings::at_time(&day, &dates.time(at)))
+        });
     Row {
         id: Some(RowId::Task(task.id)),
         title: task.content.title.as_str().to_owned(),
         subtitle: join([
             Some(facts(task, snapshot, dates)),
             step.map(strings::first_step),
+            reminder,
             project_title(task.content.project, snapshot),
         ]),
         actions: &[],
@@ -943,11 +1131,11 @@ pub fn remaining_draft(current: &str, saved: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{NaiveTime, TimeZone, Utc};
+    use chrono::{Datelike, NaiveTime, TimeZone, Utc};
     use ritmo_app::Today;
     use ritmo_core::{
         Capacity, CapturedText, Estimate, EventDraft, LocalDay, NoteDraft, PlanMode, PlanningInput,
-        ProjectDraft, TaskDraft, propose,
+        ProjectDraft, RoutineDraft, RoutineRecord, TaskDraft, propose,
     };
 
     struct Iso;
@@ -1009,6 +1197,8 @@ mod tests {
             events: vec![],
             notes: vec![],
             projects: vec![],
+            routines: vec![],
+            records: vec![],
             today: Today {
                 date: now().date_naive(),
                 timezone: chrono_tz::Europe::Madrid,
@@ -1046,6 +1236,7 @@ mod tests {
             filter,
             day: None,
             project: None,
+            notice: None,
         };
         screen(snapshot, view, &Iso)
     }
@@ -1059,6 +1250,7 @@ mod tests {
             timezone: chrono_tz::Europe::Madrid,
             kind,
             details: String::new(),
+            remind_minutes: None,
         };
         CalendarEvent::create(EventId::random(), draft, now())
     }
@@ -1258,6 +1450,7 @@ mod tests {
             filter: 0,
             day: NaiveDate::from_ymd_opt(2026, 12, 29),
             project: None,
+            notice: None,
         };
         let empty = screen(&snapshot, tomorrow, &Iso);
         assert!(empty.rows.is_empty() && empty.empty == strings::EMPTY_DAY);
@@ -1304,6 +1497,7 @@ mod tests {
             filter: 0,
             day: None,
             project: Some(id),
+            notice: None,
         };
         let open = screen(&snapshot, view, &Iso);
         assert_eq!(open.heading.as_deref(), Some("House"));
@@ -1322,6 +1516,76 @@ mod tests {
         let all = show(&snapshot, Section::Notes, 0);
         assert_eq!(all.rows.len(), 2);
         assert!(all.rows.iter().any(|r| r.subtitle.contains("in “House”")));
+    }
+
+    #[test]
+    fn routines_are_only_those_of_today_and_never_overdue() {
+        let mut snapshot = snapshot(vec![], vec![]);
+        let today = snapshot.today.date;
+        let routine = |cue: &str, weekdays, hour: Option<u32>| {
+            let draft = RoutineDraft {
+                cue: Title::new(cue).unwrap(),
+                action: Title::new("Act").unwrap(),
+                minimum: None,
+                weekdays,
+                time: hour.and_then(|hour| NaiveTime::from_hms_opt(hour, 0, 0)),
+                remind: hour.is_some(),
+                active: true,
+            };
+            Routine::create(RoutineId::random(), draft, now() - Duration::days(30))
+        };
+        let other = Weekdays::new([today.weekday().succ()]).unwrap();
+        snapshot.routines = vec![
+            routine("Lunch", Weekdays::ALL, None),
+            routine("Wake up", Weekdays::ALL, Some(7)),
+            routine("Tomorrow", other, None),
+        ];
+        let lunch = snapshot.routines[0].id;
+        snapshot.records = vec![
+            RoutineRecord {
+                routine: snapshot.routines[1].id,
+                date: today - Duration::days(1),
+                mark: RoutineMark::Skipped,
+                recorded_at: now(),
+            },
+            RoutineRecord {
+                routine: lunch,
+                date: today,
+                mark: RoutineMark::Skipped,
+                recorded_at: now(),
+            },
+        ];
+        let screen = show(&snapshot, Section::Today, 0);
+        assert_eq!(
+            titles(&screen),
+            ["Routines", "Wake up → Act", "Lunch → Act"]
+        );
+        // Four hours late and skipped yesterday: neither is held against them.
+        assert_eq!(screen.rows[1].subtitle, "around 07:00");
+        assert_eq!(screen.rows[2].subtitle, strings::SKIPPED);
+        assert_eq!(show(&snapshot, Section::Routines, 0).rows.len(), 3);
+
+        // Every day of the week but no more than one per day.
+        let notices = notices(&snapshot, &Iso);
+        assert_eq!(notices.len(), 7);
+        assert_eq!(notices[0].title, "Act");
+        assert_eq!(notices[0].body, "Wake up");
+    }
+
+    #[test]
+    fn reminders_that_will_not_arrive_are_announced() {
+        let snapshot = snapshot(vec![], vec![]);
+        for section in [Section::Today, Section::Routines] {
+            let view = View {
+                section,
+                filter: 0,
+                day: None,
+                project: None,
+                notice: Some(strings::REMINDERS_DENIED),
+            };
+            let screen = screen(&snapshot, view, &Iso);
+            assert_eq!(screen.caption, strings::REMINDERS_DENIED);
+        }
     }
 
     #[test]

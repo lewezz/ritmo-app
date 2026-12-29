@@ -817,6 +817,7 @@ mod tests {
             timezone: Madrid,
             kind,
             details: String::new(),
+            remind_minutes: None,
         };
         CalendarEvent::create(EventId::random(), draft, now())
     }

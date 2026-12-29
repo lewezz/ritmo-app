@@ -1,7 +1,8 @@
 use chrono::NaiveDate;
 use ritmo_core::{
     CalendarEvent, Capacity, DailyPlan, EventDraft, EventId, InboxItem, InboxItemId, Note,
-    NoteDraft, NoteId, Project, ProjectDraft, ProjectId, Record, Revision, Task, TaskId, WorkHours,
+    NoteDraft, NoteId, Project, ProjectDraft, ProjectId, Record, Revision, Routine, RoutineDraft,
+    RoutineId, RoutineMark, RoutineRecord, Task, TaskId, WorkHours,
 };
 
 use crate::RepositoryError;
@@ -32,6 +33,13 @@ pub enum AnyRecord {
     Event(CalendarEvent),
     Note(Note),
     Project(Project),
+    Routine(Routine),
+}
+
+impl From<Routine> for AnyRecord {
+    fn from(routine: Routine) -> Self {
+        Self::Routine(routine)
+    }
 }
 
 impl From<CalendarEvent> for AnyRecord {
@@ -57,8 +65,24 @@ impl From<Project> for AnyRecord {
 /// `expected` is the revision the caller read; if the stored one differs the
 /// method fails with [`RepositoryError::Conflict`].
 pub trait Repository:
-    Records<EventId, EventDraft> + Records<NoteId, NoteDraft> + Records<ProjectId, ProjectDraft>
+    Records<EventId, EventDraft>
+    + Records<NoteId, NoteDraft>
+    + Records<ProjectId, ProjectDraft>
+    + Records<RoutineId, RoutineDraft>
 {
+    /// What was said about routines since `from`, that date included.
+    fn routine_records(&self, from: NaiveDate) -> Result<Vec<RoutineRecord>>;
+
+    /// Writes or removes what was said about a routine on a date, only if it
+    /// still says `expected`.
+    fn change_routine_record(
+        &mut self,
+        routine: RoutineId,
+        date: NaiveDate,
+        expected: Option<RoutineMark>,
+        new: Option<&RoutineRecord>,
+    ) -> Result<()>;
+
     fn inbox_items(&self) -> Result<Vec<InboxItem>>;
     fn inbox_item(&self, id: InboxItemId) -> Result<Option<InboxItem>>;
     fn insert_inbox_item(&mut self, item: &InboxItem) -> Result<()>;

@@ -58,6 +58,7 @@ fn event(title: &str, from: Timestamp, to: Timestamp, kind: EventKind) -> EventD
         span: TimeSpan::new(from, to).unwrap(),
         timezone: Madrid,
         kind,
+        remind_minutes: None,
         details: "Room ñ\nsecond line".into(),
     }
 }

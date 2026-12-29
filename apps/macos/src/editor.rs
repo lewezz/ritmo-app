@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 
-use chrono::{NaiveDate, NaiveTime};
+use chrono::{Duration, NaiveDate, NaiveTime, Utc};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -16,7 +16,7 @@ use objc2_foundation::{NSDate, NSString};
 use ritmo_app::Command;
 use ritmo_core::{
     Due, Estimate, InboxItem, InboxItemId, LocalDay, Project, ProjectId, Revision, Task, TaskDraft,
-    TaskId, Title,
+    TaskId, Timestamp, Title, local_instant,
 };
 
 use crate::forms::{Choice, project_choice};
@@ -29,6 +29,74 @@ enum Purpose {
     Create,
     Convert(InboxItemId),
     Edit(TaskId, Revision),
+}
+
+/// Checkbox plus date and time of the reminder of a task.
+struct MomentField {
+    check: Retained<NSButton>,
+    picker: Retained<NSDatePicker>,
+    row: Retained<NSStackView>,
+    original: Cell<Option<Timestamp>>,
+}
+
+impl MomentField {
+    fn new(target: &AnyObject, mtm: MainThreadMarker) -> Self {
+        let check = checkbox(strings::FIELD_REMINDER_CHECK, target, mtm);
+        let elements =
+            NSDatePickerElementFlags::YearMonthDay | NSDatePickerElementFlags::HourMinute;
+        let picker = date_picker(strings::FIELD_REMINDER, elements, target, mtm);
+        // Tomorrow morning, until the user says otherwise.
+        let zone = system::timezone();
+        let tomorrow = Utc::now().with_timezone(&zone).date_naive() + Duration::days(1);
+        let nine = NaiveTime::from_hms_opt(9, 0, 0).unwrap_or_default();
+        picker.setDateValue(&system::date(local_instant(tomorrow, nine, zone)));
+        let horizontal = NSUserInterfaceLayoutOrientation::Horizontal;
+        let row = stack(horizontal, &[&check, &picker, &spacer(mtm)], mtm);
+        let field = Self {
+            check,
+            picker,
+            row,
+            original: Cell::new(None),
+        };
+        field.refresh();
+        field
+    }
+
+    fn refresh(&self) {
+        self.picker
+            .setEnabled(self.check.state() == NSControlStateValueOn);
+    }
+
+    fn set(&self, at: Option<Timestamp>) {
+        self.original.set(at);
+        if let Some(at) = at {
+            self.check.setState(NSControlStateValueOn);
+            self.picker.setDateValue(&system::date(at));
+        }
+        self.refresh();
+    }
+
+    fn get(&self, now: Timestamp) -> Result<Option<Timestamp>, String> {
+        if self.check.state() != NSControlStateValueOn {
+            return Ok(None);
+        }
+        let at = system::timestamp(&self.picker.dateValue());
+        choose_reminder(at, self.original.get(), now)
+    }
+}
+
+/// An old reminder that already happened can stay; a new one must be to come.
+fn choose_reminder(
+    at: Timestamp,
+    original: Option<Timestamp>,
+    now: Timestamp,
+) -> Result<Option<Timestamp>, String> {
+    let minute = |at: Timestamp| at.timestamp().div_euclid(60);
+    match original {
+        Some(original) if minute(original) == minute(at) => Ok(Some(original)),
+        _ if at <= now => Err(strings::REMINDER_PAST.to_owned()),
+        _ => Ok(Some(at)),
+    }
 }
 
 pub fn date_picker(
@@ -158,6 +226,7 @@ pub struct Editor {
     not_before: DayField,
     waiting: Retained<NSTextField>,
     project: Choice<Option<ProjectId>>,
+    remind: MomentField,
     details: Retained<NSTextView>,
 }
 
@@ -171,6 +240,7 @@ struct Form<'a> {
     not_before: Option<LocalDay>,
     waiting: &'a str,
     project: Option<ProjectId>,
+    remind_at: Option<Timestamp>,
     details: &'a str,
 }
 
@@ -198,6 +268,7 @@ fn parse(form: Form<'_>) -> Result<TaskDraft, String> {
         not_before: form.not_before,
         waiting_for: Some(form.waiting.to_owned()),
         project: form.project,
+        remind_at: form.remind_at,
     })
 }
 
@@ -274,6 +345,7 @@ impl Editor {
             .setString(&NSString::from_str(&content.details));
         editor.due.set(content.due);
         editor.not_before.set(content.not_before.map(Due::from));
+        editor.remind.set(content.remind_at);
         if content.important {
             editor.important.setState(NSControlStateValueOn);
         }
@@ -287,6 +359,7 @@ impl Editor {
     pub fn refresh(&self) {
         self.due.refresh();
         self.not_before.refresh();
+        self.remind.refresh();
     }
 
     #[cfg(feature = "smoke")]
@@ -306,6 +379,7 @@ impl Editor {
             not_before: self.not_before.get().map(|due| due.day),
             waiting: &self.waiting.stringValue().to_string(),
             project: self.project.get().flatten(),
+            remind_at: self.remind.get(Utc::now())?,
             details: &self.details.string().to_string(),
         })?;
         Ok(match self.purpose {
@@ -341,6 +415,7 @@ impl Editor {
             target,
             mtm,
         );
+        let remind = MomentField::new(target, mtm);
         let important = checkbox(strings::FIELD_IMPORTANT_CHECK, target, mtm);
         let (details_scroll, details) = text_area(strings::FIELD_DETAILS, mtm);
 
@@ -354,13 +429,14 @@ impl Editor {
         if let Some(original) = &original {
             rows.push((strings::FIELD_ORIGINAL, original));
         }
-        rows.extend::<[(&str, &NSView); 9]>([
+        rows.extend::<[(&str, &NSView); 10]>([
             (strings::FIELD_TITLE, &title),
             (strings::FIELD_NEXT, &next),
             (strings::FIELD_MINUTES, &minutes),
             (strings::FIELD_DUE, &due.row),
             (strings::FIELD_IMPORTANT, &important),
             (strings::FIELD_NOT_BEFORE, &not_before.row),
+            (strings::FIELD_REMINDER, &remind.row),
             (strings::FIELD_WAITING, &waiting),
             (strings::FIELD_PROJECT, &project.popup),
             (strings::FIELD_DETAILS, &details_scroll),
@@ -383,6 +459,7 @@ impl Editor {
             not_before,
             waiting,
             project,
+            remind,
             details,
         }
     }
@@ -415,6 +492,16 @@ pub fn text_area(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_new_reminder_must_be_to_come() {
+        let now: Timestamp = "2026-12-28T09:00:30Z".parse().unwrap();
+        let ago = now - Duration::hours(1);
+        assert!(choose_reminder(ago, None, now).is_err());
+        assert_eq!(choose_reminder(ago, Some(ago), now), Ok(Some(ago)));
+        let later = now + Duration::hours(1);
+        assert_eq!(choose_reminder(later, Some(ago), now), Ok(Some(later)));
+    }
+
     fn form<'a>(title: &'a str, minutes: &'a str) -> Form<'a> {
         Form {
             title,
@@ -425,6 +512,7 @@ mod tests {
             not_before: None,
             waiting: "",
             project: None,
+            remind_at: None,
             details: "",
         }
     }

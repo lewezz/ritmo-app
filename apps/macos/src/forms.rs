@@ -1,20 +1,25 @@
-//! Sheets of notes and projects, and the menu to choose a project.
+//! Sheets of notes, projects and routines, and the menu to choose a project.
 
+use chrono::{NaiveTime, Weekday};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2_app_kit::{NSAccessibility, NSPopUpButton, NSTextField, NSTextView, NSView};
-use objc2_foundation::{NSString, ns_string};
+use objc2_app_kit::{
+    NSAccessibility, NSButton, NSColor, NSControlStateValueOn, NSDatePicker, NSPopUpButton,
+    NSSegmentSwitchTracking, NSSegmentedControl, NSTextField, NSTextView,
+    NSUserInterfaceLayoutOrientation, NSView,
+};
+use objc2_foundation::{NSArray, NSString, ns_string};
 use ritmo_app::Command;
 use ritmo_core::{
     CapturedText, Note, NoteDraft, NoteId, Project, ProjectDraft, ProjectId, ProjectState,
-    Revision, Title,
+    Revision, Routine, RoutineDraft, RoutineId, Title, Weekdays,
 };
 
-use crate::editor::text_area;
-use crate::sheet::{Frame, field, form_grid, text_of};
-use crate::strings;
-use crate::window::activate;
+use crate::editor::{text_area, time_picker};
+use crate::sheet::{Frame, checkbox, field, form_grid, text_of};
+use crate::window::{activate, spacer, stack};
+use crate::{strings, system};
 
 /// Menu with fixed choices. Two of them may have the same name.
 pub struct Choice<T> {
@@ -49,6 +54,20 @@ impl<T: Copy + PartialEq> Choice<T> {
     pub fn get(&self) -> Option<T> {
         let index = usize::try_from(self.popup.indexOfSelectedItem()).ok()?;
         self.values.get(index).copied()
+    }
+}
+
+impl Choice<Option<u16>> {
+    /// Chooses `value`, adding it if it is not one of the usual ones.
+    pub fn select(&mut self, value: Option<u16>, name: impl Fn(u16) -> String) {
+        let known = self.values.iter().position(|other| *other == value);
+        let index = known.unwrap_or_else(|| {
+            let title = NSString::from_str(&value.map(name).unwrap_or_default());
+            self.popup.addItemWithTitle(&title);
+            self.values.push(value);
+            self.values.len() - 1
+        });
+        self.popup.selectItemAtIndex(index as isize);
     }
 }
 
@@ -204,6 +223,169 @@ impl ProjectEditor {
     }
 }
 
+/// Weekdays, time and reminder as the form has them.
+struct RoutineForm<'a> {
+    cue: &'a str,
+    action: &'a str,
+    minimum: &'a str,
+    weekdays: Vec<Weekday>,
+    time: Option<NaiveTime>,
+    remind: bool,
+    active: bool,
+}
+
+fn parse_routine(form: RoutineForm<'_>) -> Result<RoutineDraft, String> {
+    let title = |text| Title::new(text).map_err(|e| strings::domain_error(&e));
+    let minimum = form.minimum.trim();
+    if form.remind && form.time.is_none() {
+        return Err(strings::REMINDER_NEEDS_TIME.to_owned());
+    }
+    Ok(RoutineDraft {
+        cue: title(form.cue)?,
+        action: title(form.action)?,
+        minimum: (!minimum.is_empty()).then(|| minimum.to_owned()),
+        weekdays: Weekdays::new(form.weekdays).map_err(|e| strings::domain_error(&e))?,
+        time: form.time,
+        remind: form.remind,
+        active: form.active,
+    })
+}
+
+pub struct RoutineEditor {
+    pub frame: Frame,
+    editing: Option<(RoutineId, Revision)>,
+    pub cue: Retained<NSTextField>,
+    pub action: Retained<NSTextField>,
+    minimum: Retained<NSTextField>,
+    weekdays: Retained<NSSegmentedControl>,
+    timed: Retained<NSButton>,
+    time: Retained<NSDatePicker>,
+    remind: Retained<NSButton>,
+    active: Retained<NSButton>,
+}
+
+impl RoutineEditor {
+    pub fn new(routine: Option<&Routine>, target: &AnyObject, mtm: MainThreadMarker) -> Self {
+        let cue = field(strings::FIELD_CUE, strings::FIELD_CUE_HINT, mtm);
+        let action = field(strings::FIELD_ACTION, strings::FIELD_ACTION_HINT, mtm);
+        let minimum = field(strings::FIELD_MINIMUM, strings::FIELD_MINIMUM_HINT, mtm);
+        let names = strings::WEEKDAYS.map(NSString::from_str);
+        // SAFETY: there is no action.
+        let weekdays = unsafe {
+            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+                &NSArray::from_retained_slice(&names),
+                NSSegmentSwitchTracking::SelectAny,
+                None,
+                None,
+                mtm,
+            )
+        };
+        weekdays.setAccessibilityLabel(Some(&NSString::from_str(strings::FIELD_WEEKDAYS)));
+        let timed = checkbox(strings::FIELD_TIME_CHECK, target, mtm);
+        let nine = NaiveTime::from_hms_opt(9, 0, 0).unwrap_or_default();
+        let content = routine.map(|routine| &routine.content);
+        let shown = content.and_then(|content| content.time);
+        let time = time_picker(strings::FIELD_TIME, shown.unwrap_or(nine), target, mtm);
+        let remind = checkbox(strings::FIELD_REMIND_CHECK, target, mtm);
+        let active = checkbox(strings::FIELD_ACTIVE_CHECK, target, mtm);
+
+        let chosen = content.map_or(Weekdays::ALL, |content| content.weekdays);
+        for (index, day) in Weekdays::WEEK.into_iter().enumerate() {
+            weekdays.setSelected_forSegment(chosen.contains(day), index as isize);
+        }
+        let check = |button: &NSButton, on| {
+            if on {
+                button.setState(NSControlStateValueOn);
+            }
+        };
+        check(&timed, shown.is_some());
+        check(&remind, content.is_some_and(|content| content.remind));
+        check(&active, content.is_none_or(|content| content.active));
+        if let Some(content) = content {
+            let set = |field: &NSTextField, text| field.setStringValue(&NSString::from_str(text));
+            set(&cue, content.cue.as_str());
+            set(&action, content.action.as_str());
+            set(&minimum, content.minimum.as_deref().unwrap_or_default());
+        }
+
+        let horizontal = NSUserInterfaceLayoutOrientation::Horizontal;
+        let days_row = stack(horizontal, &[&weekdays, &spacer(mtm)], mtm);
+        let time_row = stack(horizontal, &[&timed, &time, &remind, &spacer(mtm)], mtm);
+        let grid = form_grid(
+            &[
+                (strings::FIELD_CUE, &cue as &NSView),
+                (strings::FIELD_ACTION, &action),
+                (strings::FIELD_MINIMUM, &minimum),
+                (strings::FIELD_WEEKDAYS, &days_row),
+                (strings::FIELD_TIME, &time_row),
+                (strings::FIELD_STATE, &active),
+            ],
+            mtm,
+        );
+        let note = NSString::from_str(strings::ROUTINE_NOTE);
+        let note = NSTextField::wrappingLabelWithString(&note, mtm);
+        note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        let heading = match routine {
+            Some(_) => strings::EDITOR_ROUTINE_EDIT,
+            None => strings::EDITOR_ROUTINE_CREATE,
+        };
+        let frame = Frame::new(heading, &[&grid, &note], strings::SAVE, target, mtm);
+        frame.window.setInitialFirstResponder(Some(&cue));
+        let editor = Self {
+            frame,
+            editing: routine.map(|routine| (routine.id, routine.revision)),
+            cue,
+            action,
+            minimum,
+            weekdays,
+            timed,
+            time,
+            remind,
+            active,
+        };
+        editor.refresh();
+        editor
+    }
+
+    /// Only a time can be reminded.
+    pub fn refresh(&self) {
+        let timed = self.timed.state() == NSControlStateValueOn;
+        self.time.setEnabled(timed);
+        self.remind.setEnabled(timed);
+    }
+
+    #[cfg(feature = "smoke")]
+    pub fn set_reminder(&self, time: NaiveTime) {
+        self.timed.setState(NSControlStateValueOn);
+        self.time.setDateValue(&system::clock(time));
+        self.remind.setState(NSControlStateValueOn);
+        self.refresh();
+    }
+
+    pub fn command(&self) -> Result<Command, String> {
+        let on = |button: &NSButton| button.state() == NSControlStateValueOn;
+        let timed = on(&self.timed);
+        let selected = |index: &usize| self.weekdays.isSelectedForSegment(*index as isize);
+        let draft = parse_routine(RoutineForm {
+            cue: &text_of(&self.cue),
+            action: &text_of(&self.action),
+            minimum: &text_of(&self.minimum),
+            weekdays: (0..Weekdays::WEEK.len())
+                .filter(selected)
+                .map(|index| Weekdays::WEEK[index])
+                .collect(),
+            time: timed.then(|| system::clock_time(&self.time.dateValue())),
+            // A disabled checkbox keeps its mark on screen but does not count.
+            remind: timed && on(&self.remind),
+            active: on(&self.active),
+        })?;
+        Ok(match self.editing {
+            Some((id, revision)) => Command::EditRoutine(id, revision, draft),
+            None => Command::CreateRoutine(draft),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,5 +395,28 @@ mod tests {
         let note = parse_note(" ", " as typed\n".into(), None).unwrap();
         assert_eq!((note.title, note.body.as_str()), (None, " as typed\n"));
         assert!(parse_note("Title", " \n".into(), None).is_err());
+    }
+
+    #[test]
+    fn a_routine_needs_days_and_a_time_to_remind() {
+        let form = || RoutineForm {
+            cue: "I sit down",
+            action: "Review Today",
+            minimum: " ",
+            weekdays: vec![Weekday::Mon],
+            time: None,
+            remind: false,
+            active: true,
+        };
+        assert_eq!(parse_routine(form()).unwrap().minimum, None);
+        let mut none = form();
+        none.weekdays.clear();
+        assert!(parse_routine(none).is_err());
+        let timeless = RoutineForm {
+            remind: true,
+            ..form()
+        };
+        let error = parse_routine(timeless).unwrap_err();
+        assert_eq!(error, strings::REMINDER_NEEDS_TIME);
     }
 }

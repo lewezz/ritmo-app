@@ -17,6 +17,8 @@ pub enum DomainError {
     PlanFull { max: usize },
     #[error("the end is not after the start")]
     EndsBeforeStart,
+    #[error("no day of the week is chosen")]
+    NoWeekdays,
     #[error("the operation is not valid in the current state")]
     InvalidTransition,
 }

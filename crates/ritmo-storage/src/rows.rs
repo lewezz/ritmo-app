@@ -17,6 +17,11 @@ pub(crate) fn corrupt(id: &str, what: impl std::fmt::Display) -> RepositoryError
     RepositoryError::Corrupt(format!("record {id}: {what}"))
 }
 
+pub(crate) fn clock_time(id: &str, text: &str) -> Result<NaiveTime> {
+    let time = text.parse::<NaiveTime>();
+    time.map_err(|e| corrupt(id, format!("time {text}: {e}")))
+}
+
 pub(crate) fn uuid(id: &str) -> Result<Uuid> {
     Uuid::parse_str(id).map_err(|e| corrupt(id, e))
 }
@@ -25,7 +30,7 @@ pub(crate) fn instant(id: &str, micros: i64) -> Result<Timestamp> {
     DateTime::from_timestamp_micros(micros).ok_or_else(|| corrupt(id, "instant out of range"))
 }
 
-fn date(id: &str, text: &str) -> Result<NaiveDate> {
+pub(crate) fn date(id: &str, text: &str) -> Result<NaiveDate> {
     text.parse()
         .map_err(|e| corrupt(id, format!("date {text}: {e}")))
 }
@@ -157,6 +162,7 @@ pub(crate) struct RawTask {
     pub not_before_timezone: Option<String>,
     pub waiting_for: Option<String>,
     pub project_id: Option<String>,
+    pub remind_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
     pub revision: u32,
@@ -180,6 +186,7 @@ impl RawTask {
             not_before_timezone: row.get("not_before_timezone")?,
             waiting_for: row.get("waiting_for")?,
             project_id: row.get("project_id")?,
+            remind_at: row.get("remind_at")?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
             revision: row.get("revision")?,
@@ -211,6 +218,7 @@ impl From<&Task> for RawTask {
             not_before_timezone: content.not_before.map(|day| day.timezone.name().to_owned()),
             waiting_for: content.waiting_for.clone(),
             project_id: content.project.map(|id| id.to_string()),
+            remind_at: content.remind_at.map(|at| at.timestamp_micros()),
             created_at: task.created_at.timestamp_micros(),
             updated_at: task.updated_at.timestamp_micros(),
             revision: task.revision,
@@ -230,10 +238,7 @@ impl TryFrom<RawTask> for Task {
             ("archived", completed_at) => TaskState::Archived { completed_at },
             (other, _) => return Err(corrupt(id, format!("state {other}"))),
         };
-        let time = raw.due_time.as_deref().map(|text| {
-            let time = text.parse::<NaiveTime>();
-            time.map_err(|e| corrupt(id, format!("time {text}: {e}")))
-        });
+        let time = raw.due_time.as_deref().map(|time| clock_time(id, time));
         let time = time.transpose()?;
         let due = local_day(id, &raw.due_date, &raw.due_timezone)?.map(|day| Due { day, time });
         let not_before = local_day(id, &raw.not_before_date, &raw.not_before_timezone)?;
@@ -258,6 +263,7 @@ impl TryFrom<RawTask> for Task {
                 important: raw.important,
                 waiting_for: raw.waiting_for,
                 project,
+                remind_at: raw.remind_at.map(|at| instant(id, at)).transpose()?,
                 next_action: raw.next_action,
                 details: raw.details,
             },

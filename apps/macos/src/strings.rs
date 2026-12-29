@@ -12,6 +12,7 @@ pub const TASKS: &str = "Tasks";
 pub const AGENDA: &str = "Agenda";
 pub const PROJECTS: &str = "Projects";
 pub const NOTES: &str = "Notes";
+pub const ROUTINES: &str = "Routines";
 pub const SECTIONS_LABEL: &str = "Sections";
 
 pub const CAPTURE_PLACEHOLDER: &str = "What’s on your mind?";
@@ -26,6 +27,7 @@ pub const DAY: &str = "Day";
 pub const WEEK: &str = "Week";
 pub const ACTIVE: &str = "Active";
 pub const ON_HOLD: &str = "On Hold";
+pub const PAUSED: &str = "Paused";
 pub const FILTER_LABEL: &str = "Show";
 
 pub const SUGGESTIONS: &str = "Suggestions for today";
@@ -60,6 +62,27 @@ pub const ALL_PROJECTS: &str = "‹ All Projects";
 pub const PROJECT_NOTES: &str = "Notes";
 pub const PROJECT_OPEN: &str = "Open tasks";
 pub const PROJECT_DONE: &str = "Done";
+pub const ROUTINES_CAPTION: &str = "When something happens, do something small.";
+pub const EMPTY_ROUTINES: &str =
+    "You have no routines.\nTie a small action to something you already do every day.";
+pub const EMPTY_ROUTINES_PAUSED: &str = "No routine is paused.";
+pub const EMPTY_ROUTINES_ARCHIVED: &str = "There are no archived routines.";
+pub const TODAY_ROUTINES: &str = "Routines";
+pub const SKIPPED: &str = "skipped";
+pub const EVERY_DAY: &str = "every day";
+pub const WORKING_DAYS: &str = "Monday to Friday";
+/// From Monday to Sunday.
+pub const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+pub const WITH_REMINDER: &str = "with a reminder";
+pub const REMINDERS_DENIED: &str =
+    "Reminders are off for Ritmo: see Ritmo › Reminder Settings. Everything is still shown here.";
+pub const REMINDERS_NOT_ASKED: &str =
+    "Reminders are not allowed yet: see Ritmo › Reminder Settings.";
+pub const REMINDERS_UNAVAILABLE: &str = "There are no reminders in this test profile.";
+pub const REMINDER_FAILED: &str = "The system did not accept a reminder.";
+pub const REMINDER_PAST: &str = "Choose a time for the reminder that has not passed.";
+pub const REMINDER_NEEDS_TIME: &str = "Choose a time to be reminded.";
+pub const MENU_REMINDERS: &str = "Reminder Settings…";
 pub const EMPTY_PROJECTS: &str =
     "You have no active projects.\nCreate one only if it helps: a task does not need a project.";
 pub const EMPTY_PROJECTS_ON_HOLD: &str = "No project is on hold.";
@@ -85,6 +108,8 @@ pub const CONVERT_EVENT: &str = "Make Appointment…";
 pub const CONVERT_NOTE: &str = "Make Note";
 pub const OPEN_PROJECT: &str = "Show Project";
 pub const NEW_NOTE: &str = "New Note…";
+pub const SKIP: &str = "Skip";
+pub const NEW_ROUTINE: &str = "New Routine…";
 pub const NEW_PROJECT: &str = "New Project…";
 pub const SCHEDULE: &str = "Reserve Time…";
 pub const NEW_EVENT: &str = "New Appointment…";
@@ -125,6 +150,25 @@ pub const FIELD_OUTCOME: &str = "Outcome:";
 pub const FIELD_OUTCOME_HINT: &str = "Optional: how you will know it is finished";
 pub const FIELD_STATE: &str = "State:";
 pub const ON_HOLD_LONG: &str = "On hold: its tasks are not suggested";
+pub const EDITOR_ROUTINE_CREATE: &str = "New Routine";
+pub const EDITOR_ROUTINE_EDIT: &str = "Edit Routine";
+pub const FIELD_CUE: &str = "When:";
+pub const FIELD_CUE_HINT: &str = "“I finish breakfast”";
+pub const FIELD_ACTION: &str = "Then:";
+pub const FIELD_ACTION_HINT: &str = "“Review Today”";
+pub const FIELD_MINIMUM: &str = "At least:";
+pub const FIELD_MINIMUM_HINT: &str = "Optional, for a bad day: “Read the first line”";
+pub const FIELD_WEEKDAYS: &str = "Days:";
+pub const FIELD_TIME: &str = "Time:";
+pub const FIELD_TIME_CHECK: &str = "Around";
+pub const FIELD_REMIND_CHECK: &str = "Remind me";
+pub const FIELD_ACTIVE_CHECK: &str = "Active";
+pub const ROUTINE_NOTE: &str =
+    "Ritmo cannot tell when this happens. It can only remind you at a time.";
+pub const FIELD_REMINDER: &str = "Reminder:";
+pub const FIELD_REMINDER_CHECK: &str = "Remind me on";
+pub const NO_REMINDER: &str = "None";
+pub const AT_START: &str = "At the start";
 pub const FIELD_ORIGINAL: &str = "Original text:";
 pub const FIELD_TITLE: &str = "Task:";
 pub const FIELD_TITLE_HINT: &str = "A verb and an object: “Call the dentist”";
@@ -282,6 +326,36 @@ pub fn proposal_title(tasks: usize, minutes: u32) -> String {
     }
 }
 
+pub fn routine(cue: &str, action: &str) -> String {
+    format!("{cue} → {action}")
+}
+
+pub fn at_least(minimum: &str) -> String {
+    format!("at least: {minimum}")
+}
+
+pub fn around(time: &str) -> String {
+    format!("around {time}")
+}
+
+pub fn reminder(moment: &str) -> String {
+    format!("reminder: {moment}")
+}
+
+pub fn starts_at(time: &str) -> String {
+    format!("Starts at {time}")
+}
+
+pub fn before_start(minutes: u16) -> String {
+    match minutes {
+        0 => AT_START.to_owned(),
+        60 => "1 hour before".to_owned(),
+        1440 => "1 day before".to_owned(),
+        n if n % 60 == 0 => format!("{} hours before", n / 60),
+        n => format!("{n} minutes before"),
+    }
+}
+
 pub fn next_step(title: &str) -> String {
     format!("next: {title}")
 }
@@ -361,6 +435,8 @@ pub fn undo(kind: UndoKind) -> String {
         UndoKind::ConvertToEvent => "Make Appointment",
         UndoKind::ConvertToNote => "Make Note",
         UndoKind::CreateNote => "New Note",
+        UndoKind::CreateRoutine => "New Routine",
+        UndoKind::MarkRoutine => "Routine",
         UndoKind::CreateProject => "New Project",
         UndoKind::CompleteProject => "Complete Project",
         UndoKind::ReopenProject => "Reopen Project",
@@ -426,6 +502,7 @@ pub fn domain_error(error: &DomainError) -> String {
         DomainError::PlanFull { max } => {
             format!("Today already has {max} priorities. Remove one to add another.")
         }
+        DomainError::NoWeekdays => "Choose at least one day.".to_owned(),
         DomainError::EndsBeforeStart => "The end must be after the start.".into(),
         DomainError::InvalidTransition => {
             "That action is not possible in the current state of the item.".into()

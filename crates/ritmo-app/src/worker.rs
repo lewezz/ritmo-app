@@ -1,9 +1,11 @@
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
+use chrono::NaiveDate;
 use ritmo_core::{
     Capacity, EventDraft, EventId, InboxItemId, LocalDay, NoteDraft, NoteId, PlanMode,
-    ProjectDraft, ProjectId, ProjectState, Revision, TaskDraft, TaskId, WorkHours,
+    ProjectDraft, ProjectId, ProjectState, Revision, RoutineDraft, RoutineId, RoutineMark,
+    TaskDraft, TaskId, WorkHours,
 };
 use thiserror::Error;
 
@@ -15,6 +17,7 @@ pub enum RecordId {
     Event(EventId),
     Note(NoteId),
     Project(ProjectId),
+    Routine(RoutineId),
 }
 
 /// Requests the UI can make. One command produces exactly one [`Event::Finished`].
@@ -42,6 +45,9 @@ pub enum Command {
     CreateProject(ProjectDraft),
     EditProject(ProjectId, Revision, ProjectDraft),
     SetProjectState(ProjectId, ProjectState),
+    CreateRoutine(RoutineDraft),
+    EditRoutine(RoutineId, Revision, RoutineDraft),
+    MarkRoutine(RoutineId, NaiveDate, Option<RoutineMark>),
     ArchiveRecord(RecordId),
     UnarchiveRecord(RecordId),
     PlanToday(Capacity, PlanMode, Option<WorkHours>),
@@ -162,15 +168,20 @@ fn run<R: Repository, C: Clock>(ritmo: &mut Ritmo<R, C>, command: Command) -> Re
         Command::CreateProject(draft) => ritmo.create_project(draft).map(drop),
         Command::EditProject(id, revision, draft) => ritmo.edit(id, revision, draft),
         Command::SetProjectState(id, state) => ritmo.set_project_state(id, state),
+        Command::CreateRoutine(draft) => ritmo.create_routine(draft).map(drop),
+        Command::EditRoutine(id, revision, draft) => ritmo.edit(id, revision, draft),
+        Command::MarkRoutine(id, date, mark) => ritmo.mark_routine(id, date, mark),
         Command::ArchiveRecord(id) => match id {
             RecordId::Event(id) => ritmo.archive(id),
             RecordId::Note(id) => ritmo.archive(id),
             RecordId::Project(id) => ritmo.archive(id),
+            RecordId::Routine(id) => ritmo.archive(id),
         },
         Command::UnarchiveRecord(id) => match id {
             RecordId::Event(id) => ritmo.unarchive(id),
             RecordId::Note(id) => ritmo.unarchive(id),
             RecordId::Project(id) => ritmo.unarchive(id),
+            RecordId::Routine(id) => ritmo.unarchive(id),
         },
         Command::PlanToday(capacity, mode, hours) => ritmo.plan_today(capacity, mode, hours),
         Command::AddToToday(id) => ritmo.add_to_today(id),

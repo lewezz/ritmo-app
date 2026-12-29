@@ -11,6 +11,8 @@ mod note;
 mod plan;
 mod project;
 mod record;
+mod reminder;
+mod routine;
 mod task;
 mod text;
 mod time;
@@ -18,7 +20,7 @@ mod values;
 
 pub use error::DomainError;
 pub use event::{CalendarEvent, EventDraft, EventKind};
-pub use ids::{EventId, InboxItemId, NoteId, ProjectId, TaskId};
+pub use ids::{EventId, InboxItemId, NoteId, ProjectId, RoutineId, TaskId};
 pub use inbox::{InboxItem, InboxState};
 pub use note::{Note, NoteDraft};
 pub use plan::{
@@ -27,6 +29,8 @@ pub use plan::{
 };
 pub use project::{Project, ProjectDraft, ProjectState};
 pub use record::Record;
+pub use reminder::{Reminder, ReminderInput, ReminderSubject, ReminderTime, reminders};
+pub use routine::{Routine, RoutineDraft, RoutineMark, RoutineRecord, Weekdays};
 pub use task::{Task, TaskDraft, TaskState};
 pub use text::{CapturedText, Title};
 pub use time::{Due, TimeSpan, WorkHours, local_instant};

@@ -64,6 +64,9 @@ pub fn install(app: &NSApplication, target: &AnyObject, mtm: MainThreadMarker) {
     let about = sel!(orderFrontStandardAboutPanel:);
     b.item(&menu, strings::MENU_ABOUT, about, "", None);
     b.separator(&menu);
+    let reminders = sel!(reminderSettings:);
+    b.item(&menu, strings::MENU_REMINDERS, reminders, "", own);
+    b.separator(&menu);
     b.item(&menu, strings::MENU_HIDE, sel!(hide:), "h", None);
     let others = sel!(hideOtherApplications:);
     b.item(&menu, strings::MENU_HIDE_OTHERS, others, "h", None)
@@ -81,6 +84,7 @@ pub fn install(app: &NSApplication, target: &AnyObject, mtm: MainThreadMarker) {
     b.item(&menu, strings::NEW_NOTE, sel!(newNote:), "n", own)
         .setKeyEquivalentModifierMask(command | NSEventModifierFlags::Control);
     b.item(&menu, strings::NEW_PROJECT, sel!(newProject:), "", own);
+    b.item(&menu, strings::NEW_ROUTINE, sel!(newRoutine:), "", own);
     b.separator(&menu);
     b.item(&menu, strings::MENU_CLOSE, sel!(performClose:), "w", None);
 
@@ -103,6 +107,7 @@ pub fn install(app: &NSApplication, target: &AnyObject, mtm: MainThreadMarker) {
                 "T",
                 NSEventModifierFlags::Shift | NSEventModifierFlags::Control,
             ),
+            Action::Skip => ("s", NSEventModifierFlags::Control),
             Action::Open => ("o", NSEventModifierFlags::empty()),
             Action::Schedule => ("b", NSEventModifierFlags::empty()),
             Action::Complete => ("d", NSEventModifierFlags::empty()),

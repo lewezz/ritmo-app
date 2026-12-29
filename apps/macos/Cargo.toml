@@ -82,8 +82,23 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSView",
     "NSViewController",
     "NSWindow",
+    "NSWorkspace",
 ] }
 objc2-foundation = "0.3.2"
+# Without the default features, which link CoreLocation.
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "bitflags",
+    "block2",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSettings",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
 
 [lints]
 workspace = true

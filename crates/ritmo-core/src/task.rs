@@ -27,6 +27,8 @@ pub struct TaskDraft {
     /// What is missing to go on. While it is set, the task is waiting.
     pub waiting_for: Option<String>,
     pub project: Option<ProjectId>,
+    /// When to remind the user, only once.
+    pub remind_at: Option<Timestamp>,
 }
 
 impl TaskDraft {
@@ -41,6 +43,7 @@ impl TaskDraft {
             not_before: None,
             waiting_for: None,
             project: None,
+            remind_at: None,
         }
     }
 

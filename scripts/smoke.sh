@@ -24,7 +24,15 @@ mkdir -p "$out"
 data="$work/data"
 db="$data/ritmo.sqlite3"
 pid=
-trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null || true' EXIT
+# The system would keep the reminders of the test, so they are always removed.
+finish() {
+    [ -z "$pid" ] || kill "$pid" 2>/dev/null || true
+    "$bin" --data-dir "$work/clean" --smoke clean "$out" > /dev/null 2>&1 &
+    cleaner=$!
+    sleep 3
+    kill "$cleaner" 2>/dev/null || true
+}
+trap finish EXIT
 
 # Runs one phase that must quit by itself with success within 30 seconds.
 phase() {
@@ -63,6 +71,11 @@ cat "$work/write.log"
 echo "== read after the kill, then quit normally"
 phase read
 
+echo "== a reminder arrives while the app is closed"
+phase remind
+sleep 7
+phase delivered
+
 echo "== failing storage"
 sqlite3 "$db" "CREATE TRIGGER fail BEFORE INSERT ON inbox_items
     BEGIN SELECT RAISE(ABORT, 'simulated'); END;"
@@ -72,4 +85,5 @@ phase fail
 [ "$(sqlite3 "$db" 'PRAGMA integrity_check')" = ok ]
 [ "$(stat -f %Lp "$data")" = 700 ]
 
-echo "SMOKE PASSED. Pictures: $out"
+skipped=$(grep -c '^SKIP' "$work/write.log" || true)
+echo "SMOKE PASSED, $skipped keyboard steps skipped. Pictures: $out"

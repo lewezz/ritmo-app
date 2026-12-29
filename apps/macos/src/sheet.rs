@@ -156,6 +156,7 @@ impl Frame {
 
     pub fn show_error(&self, message: &str) {
         self.error.setStringValue(&NSString::from_str(message));
+        system::announce(message, true, &self.window);
         self.save.setEnabled(true);
     }
 

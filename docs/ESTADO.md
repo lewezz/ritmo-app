@@ -9,7 +9,7 @@ Updated: 2026-12-29
 | M2 — planner and Today | Implemented; criteria verified by automatic tests |
 | M3 — agenda and 0.1 | Implemented; criteria verified by automatic tests |
 | M4 — complete organisation | Implemented; criteria verified by automatic tests and, for reminders, on this Mac |
-| M5 — reliability and privacy | **In progress**: search, export, backup, restore and measurements done; manual checks and the release pending |
+| M5 — reliability and privacy | **In progress**: search, export, backup, restore and measurements and reproducible build done; **manual checks** and a test on macOS 14 pending |
 
 Not labelled 0.1: M0 still needs its manual check, and nobody has tested the app by hand.
 
@@ -49,6 +49,11 @@ bundle signed ad hoc and smoke test.
   appointments; three runs on this Mac): launch to window with data 358–377 ms, drawing
   Inbox, Tasks or Today 30–38 ms, search 18 ms, capture to confirmation 131–132 ms
   (measured in steps of 30 ms). They are not first launches after starting the Mac.
+- **Release** (`scripts/check-release.sh`): built here and in a copy in another folder, both
+  bundles are identical. The binary has no folders of the computer that built it, only links
+  libraries of the system and declares macOS 14.0. Same computer and compiler: another
+  version of Rust or of the SDK would give a different one.
+- **Smallest window** (770 × 500, dark): Today and Review fit in the pictures.
 - **Licenses** of the dependencies: MIT, Apache-2.0, Zlib and Unicode-3.0.
 - **Offline:** the whole smoke flow also passes with the network denied by `sandbox-exec`,
   and the release app opens no sockets.
@@ -60,13 +65,14 @@ bundle signed ad hoc and smoke test.
 The session could not capture the screen nor control other apps. The smoke test runs
 inside the process and does not replace this:
 
-- [ ] VoiceOver: capture field, lists, Today card and forms.
+- [ ] VoiceOver: capture field, lists, Today card and forms, and that it says the status
+      messages and the errors of the forms. They are sent to it, but nobody has heard them.
 - [ ] Keyboard-only use, tab order and visible focus.
 - [ ] Look on screen. In the smoke pictures the sidebar selection is black; it seems an
       effect of drawing it off screen.
 - [ ] The permission alert of macOS, refusing it, and opening Ritmo from a notification.
 - [ ] Dead keys (´ + a), mouse, double click, and that headings cannot be selected.
-- [ ] Small window, full screen and long texts.
+- [ ] Full screen, long texts, and the smallest window with a full card.
 - [ ] The panels of File › Export, Back Up and Restore, and the confirmation of the latter.
       The smoke test sends their commands without opening them.
 - [ ] Alerts when the data cannot be opened (Try Again / Restore Backup / Quit) and when the draft cannot
@@ -91,10 +97,11 @@ inside the process and does not replace this:
 - Search does not look at the original text of entries already made a task, appointment or
   note, only at the result.
 - Backups are made by hand, and the export cannot be imported.
-- Status messages are not announced to VoiceOver.
+- Only for Apple silicon (arm64). Signed ad hoc: not notarised, for local use.
 - Interface only in English.
 
-## Next: rest of M5
+## Next
 
-1. The manual checks above: they need a person and block labelling 0.1 and 0.2.
-2. Release: build it twice and compare, and check the architectures and macOS 14.
+1. The manual checks above. They need a person, and block labelling 0.1 and 0.2 and closing M5.
+2. macOS 14: needs a computer or a virtual machine with it.
+3. M6, the pilot with real obligations, which only the user can do.

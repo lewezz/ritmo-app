@@ -1394,6 +1394,10 @@ impl Controller {
 
     fn set_status(&self, text: &str, is_error: bool) {
         let Some(ui) = self.ui() else { return };
+        // The result comes right after "Saving": saying both would only delay it.
+        if text != strings::SAVING {
+            system::announce(text, is_error, &ui.window);
+        }
         let text = NSString::from_str(text);
         ui.status.setStringValue(&text);
         ui.status.setToolTip(Some(&text));

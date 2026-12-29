@@ -953,6 +953,14 @@ fn read_steps(output: PathBuf) -> Vec<Step> {
         shoot(&output, "15-tasks-dark"),
         step("⌘4 in the dark", |c| shortcut(c, "4")),
         shoot(&output, "15-agenda-dark"),
+        step("smallest window", |c| {
+            let Some(ui) = c.ui() else { return false };
+            ui.window.setContentSize(ui.window.contentMinSize());
+            shortcut(c, "1")
+        }),
+        shoot(&output, "20-small-today"),
+        step("⌘8 in it", |c| shortcut(c, "8")),
+        shoot(&output, "20-small-review"),
     ]
 }
 

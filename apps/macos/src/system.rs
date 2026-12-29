@@ -2,15 +2,19 @@
 
 use std::path::PathBuf;
 
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSSavePanel};
-
 use chrono::{NaiveDate, NaiveTime};
 use chrono_tz::Tz;
+use objc2::MainThreadMarker;
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2_app_kit::{
+    NSAccessibilityAnnouncementKey, NSAccessibilityAnnouncementRequestedNotification,
+    NSAccessibilityPostNotificationWithUserInfo, NSAccessibilityPriorityKey,
+    NSAccessibilityPriorityLevel, NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWindow,
+};
 use objc2_foundation::{
-    NSDate, NSDateFormatter, NSDateFormatterStyle, NSFileManager, NSSearchPathDirectory,
-    NSSearchPathDomainMask, NSString, NSTimeZone,
+    NSDate, NSDateFormatter, NSDateFormatterStyle, NSDictionary, NSFileManager, NSNumber,
+    NSSearchPathDirectory, NSSearchPathDomainMask, NSString, NSTimeZone,
 };
 use ritmo_core::{Timestamp, local_instant};
 
@@ -30,6 +34,30 @@ pub fn default_data_dir() -> std::io::Result<PathBuf> {
         .path()
         .ok_or_else(|| std::io::Error::other("Application Support has no path"))?;
     Ok(PathBuf::from(path.to_string()).join("Ritmo"))
+}
+
+/// Makes VoiceOver say something that appears away from where the user is.
+pub fn announce(text: &str, urgent: bool, window: &NSWindow) {
+    let priority = if urgent {
+        NSAccessibilityPriorityLevel::High
+    } else {
+        NSAccessibilityPriorityLevel::Medium
+    };
+    let text = NSString::from_str(text);
+    let priority = NSNumber::numberWithInteger(priority.0);
+    // SAFETY: the constants are immutable. A window can post announcements, and
+    // the values have the types their keys document: a string and a number.
+    unsafe {
+        let info = NSDictionary::from_slices::<NSString>(
+            &[NSAccessibilityAnnouncementKey, NSAccessibilityPriorityKey],
+            &[text.as_ref() as &AnyObject, priority.as_ref()],
+        );
+        NSAccessibilityPostNotificationWithUserInfo(
+            window,
+            NSAccessibilityAnnouncementRequestedNotification,
+            Some(&info),
+        );
+    }
 }
 
 /// Where to write a file. The panel asks before replacing one.

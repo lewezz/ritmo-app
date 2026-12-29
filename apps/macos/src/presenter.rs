@@ -3,10 +3,11 @@
 use chrono::{Duration, NaiveDate, Weekday};
 use ritmo_app::Snapshot;
 use ritmo_core::{
-    CalendarEvent, DailyPlan, Due, EventId, EventKind, InboxItem, InboxItemId, InboxState, LeftOut,
-    Note, NoteId, PROVISIONAL_MINUTES, PlanItemState, Project, ProjectId, ProjectState, Rank,
-    ReminderInput, ReminderSubject, Routine, RoutineId, RoutineMark, Suggestion, Task, TaskId,
-    TaskState, TimeSpan, Timestamp, Title, Weekdays, local_instant, reminders,
+    CalendarEvent, DailyPlan, Due, EventId, EventKind, FocusSession, FocusState, InboxItem,
+    InboxItemId, InboxState, LeftOut, Note, NoteId, PROVISIONAL_MINUTES, PlanItemState, Project,
+    ProjectId, ProjectState, Rank, ReminderInput, ReminderSubject, Routine, RoutineId, RoutineMark,
+    RoutineRecord, Suggestion, Task, TaskId, TaskState, TimeSpan, Timestamp, Title, Weekdays,
+    local_instant, reminders,
 };
 
 use crate::notifications::Notice;
@@ -21,10 +22,11 @@ pub enum Section {
     Projects,
     Notes,
     Routines,
+    Review,
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 8] = [
         Section::Today,
         Section::Inbox,
         Section::Tasks,
@@ -32,6 +34,7 @@ impl Section {
         Section::Projects,
         Section::Notes,
         Section::Routines,
+        Section::Review,
     ];
 
     pub fn title(self) -> &'static str {
@@ -43,6 +46,7 @@ impl Section {
             Section::Projects => strings::PROJECTS,
             Section::Notes => strings::NOTES,
             Section::Routines => strings::ROUTINES,
+            Section::Review => strings::REVIEW,
         }
     }
 
@@ -56,6 +60,7 @@ impl Section {
             Section::Projects => "folder",
             Section::Notes => "note.text",
             Section::Routines => "repeat",
+            Section::Review => "checklist.checked",
         }
     }
 
@@ -72,6 +77,7 @@ impl Section {
                 strings::ARCHIVED,
             ],
             Section::Notes => &[strings::ACTIVE, strings::ARCHIVED],
+            Section::Review => &[],
             Section::Routines => &[strings::ACTIVE, strings::PAUSED, strings::ARCHIVED],
         }
     }
@@ -138,6 +144,8 @@ pub enum Action {
     ConvertNote,
     Open,
     Skip,
+    Start,
+    StartTimed,
     Complete,
     Reopen,
     Edit,
@@ -152,12 +160,14 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 16] = [
+    pub const ALL: [Action; 18] = [
         Action::Convert,
         Action::ConvertEvent,
         Action::ConvertNote,
         Action::Open,
         Action::Skip,
+        Action::Start,
+        Action::StartTimed,
         Action::Complete,
         Action::Reopen,
         Action::Edit,
@@ -178,6 +188,8 @@ impl Action {
             Action::ConvertNote => strings::CONVERT_NOTE,
             Action::Open => strings::OPEN_PROJECT,
             Action::Skip => strings::SKIP,
+            Action::Start => strings::START,
+            Action::StartTimed => strings::START_TIMED,
             Action::Schedule => strings::SCHEDULE,
             Action::Complete => strings::COMPLETE,
             Action::Reopen => strings::REOPEN,
@@ -193,7 +205,7 @@ impl Action {
     }
 }
 
-// Five have a button, so the sixth of these two lists is only in the menu.
+// Only the first five have a button. All of them are in the menu.
 const OPEN_ACTIONS: &[Action] = &[
     Action::Complete,
     Action::AddToday,
@@ -201,6 +213,8 @@ const OPEN_ACTIONS: &[Action] = &[
     Action::Postpone,
     Action::Archive,
     Action::Schedule,
+    Action::Start,
+    Action::StartTimed,
 ];
 const PRIORITY_ACTIONS: &[Action] = &[
     Action::Complete,
@@ -209,12 +223,16 @@ const PRIORITY_ACTIONS: &[Action] = &[
     Action::Edit,
     Action::Postpone,
     Action::Schedule,
+    Action::Start,
+    Action::StartTimed,
 ];
 const SUGGESTION_ACTIONS: &[Action] = &[
     Action::Complete,
     Action::Edit,
     Action::Postpone,
     Action::Schedule,
+    Action::Start,
+    Action::StartTimed,
 ];
 const ATTENTION_ACTIONS: &[Action] = &[
     Action::Complete,
@@ -222,6 +240,8 @@ const ATTENTION_ACTIONS: &[Action] = &[
     Action::Edit,
     Action::Postpone,
     Action::Schedule,
+    Action::Start,
+    Action::StartTimed,
 ];
 const EVENT_ACTIONS: &[Action] = &[Action::Edit, Action::Archive];
 const PROJECT_ACTIONS: &[Action] = &[
@@ -240,6 +260,12 @@ pub enum CardButton {
     UsePlan,
     Adjust,
     Task(Action, TaskId),
+    Pause,
+    Resume,
+    /// Ends the session and leaves its task as it is.
+    Finish,
+    /// Ends the session and marks its task as done.
+    FinishDone(TaskId),
 }
 
 impl CardButton {
@@ -248,6 +274,10 @@ impl CardButton {
             CardButton::UsePlan => strings::USE_PLAN,
             CardButton::Adjust => strings::ADJUST,
             CardButton::Task(action, _) => action.title(),
+            CardButton::Pause => strings::PAUSE,
+            CardButton::Resume => strings::RESUME,
+            CardButton::Finish => strings::END_SESSION,
+            CardButton::FinishDone(_) => strings::COMPLETE,
         }
     }
 }
@@ -270,6 +300,9 @@ pub struct Screen {
     pub card: Option<Card>,
     pub rows: Vec<Row>,
 }
+
+/// Dates ahead that the review looks at.
+const REVIEW_DAYS: i64 = 7;
 
 /// Date formatting belongs to the system locale, so the caller provides it.
 pub trait DateText {
@@ -296,7 +329,11 @@ pub fn screen(snapshot: &Snapshot, view: View, dates: &dyn DateText) -> Screen {
     } = view;
     match section {
         Section::Today => Screen {
-            caption: view.notice.unwrap_or_default().to_owned(),
+            caption: match view.notice {
+                Some(notice) => notice.to_owned(),
+                None if is_focusing(snapshot) => strings::FOCUS_CAPTION.to_owned(),
+                None => String::new(),
+            },
             ..today(snapshot, dates)
         },
         Section::Inbox => inbox(snapshot, filter == 1, dates),
@@ -314,6 +351,92 @@ pub fn screen(snapshot: &Snapshot, view: View, dates: &dyn DateText) -> Screen {
         }
         Section::Notes => notes(snapshot, filter == 1, dates),
         Section::Routines => routines(snapshot, view, dates),
+        Section::Review => review(snapshot, dates),
+    }
+}
+
+fn is_focusing(snapshot: &Snapshot) -> bool {
+    let session = snapshot.focus.as_ref();
+    session.is_some_and(FocusSession::is_running)
+}
+
+/// Gathers what is worth a look once a week. Every row can be acted upon here,
+/// and nothing happens if the review is never made.
+fn review(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
+    let today = &snapshot.today;
+    let week = snapshot.now + Duration::days(REVIEW_DAYS);
+    let open = || {
+        let tasks = snapshot.tasks.iter();
+        tasks.filter(|task| task.state == TaskState::Open)
+    };
+    let is_due = |task: &&Task| {
+        let due = task.content.due.map(|due| due.expires());
+        due.is_some_and(|due| due <= week)
+    };
+    let with_actions = |task: &Task| Row {
+        actions: OPEN_ACTIONS,
+        ..task_row(task, snapshot, dates)
+    };
+    let mut due: Vec<&Task> = open().filter(is_due).collect();
+    due.sort_by_key(|task| (task.content.due.map(|due| due.expires()), task.id));
+    let waiting = open().filter(|task| task.content.waiting_for.is_some() && !is_due(task));
+    let events = TimeSpan::new(snapshot.now, week)
+        .into_iter()
+        .flat_map(|week| active_events(snapshot, week))
+        .map(|event| {
+            let row = event_row(event, snapshot, dates);
+            let day = dates.day(local_date(event.content.span.start(), snapshot));
+            Row {
+                subtitle: join([Some(day), Some(row.subtitle)]),
+                ..row
+            }
+        });
+    let stuck = snapshot.projects.iter().filter(|project| {
+        project.is_active() && project.next_task(&snapshot.tasks, today.date).is_none()
+    });
+    let active = snapshot.routines.iter();
+    let active = active.filter(|routine| !routine.archived && routine.content.active);
+    let routines = in_order(active).map(|routine| {
+        let count = |mark| {
+            let own = |r: &&RoutineRecord| r.routine == routine.id && r.mark == mark;
+            snapshot.records.iter().filter(own).count()
+        };
+        Row {
+            subtitle: strings::routine_week(count(RoutineMark::Done), count(RoutineMark::Skipped)),
+            actions: &[Action::Edit, Action::Archive],
+            ..routine_row(routine)
+        }
+    });
+    let mut rows = Vec::new();
+    for (title, group) in [
+        (strings::REVIEW_INBOX, inbox(snapshot, false, dates).rows),
+        (
+            strings::REVIEW_DUE,
+            due.into_iter().map(with_actions).collect(),
+        ),
+        (strings::REVIEW_EVENTS, events.collect()),
+        (
+            strings::REVIEW_PROJECTS,
+            stuck.map(|p| project_row(p, snapshot)).collect(),
+        ),
+        (strings::REVIEW_WAITING, waiting.map(with_actions).collect()),
+        (strings::REVIEW_ROUTINES, routines.collect()),
+    ] {
+        if !group.is_empty() {
+            rows.push(Row::heading(title));
+            rows.extend(group);
+        }
+    }
+    let last = snapshot.last_review;
+    Screen {
+        heading: None,
+        caption: last.map_or_else(
+            || strings::REVIEW_CAPTION.to_owned(),
+            |date| strings::last_review(&dates.day(date)),
+        ),
+        empty: strings::EMPTY_REVIEW,
+        card: None,
+        rows,
     }
 }
 
@@ -435,6 +558,7 @@ pub fn notices(snapshot: &Snapshot, dates: &dyn DateText) -> Vec<Notice> {
         events: &snapshot.events,
         routines: &snapshot.routines,
         records: &snapshot.records,
+        focus: snapshot.focus.as_ref(),
     };
     let text = |subject| match subject {
         ReminderSubject::Task(id) => {
@@ -447,6 +571,12 @@ pub fn notices(snapshot: &Snapshot, dates: &dyn DateText) -> Vec<Notice> {
             let event = snapshot.events.iter().find(|event| event.id == id)?;
             let start = dates.time(event.content.span.start());
             Some((event.content.title.as_str(), strings::starts_at(&start)))
+        }
+        ReminderSubject::Focus(_) => {
+            let id = snapshot.focus.as_ref().and_then(|session| session.task);
+            let task = snapshot.tasks.iter().find(|task| Some(task.id) == id);
+            let task = task.map(|task| task.content.title.as_str().to_owned());
+            Some((strings::FOCUS_REACHED_TITLE, task.unwrap_or_default()))
         }
         ReminderSubject::Routine(id) => {
             let routine = snapshot.routines.iter().find(|r| r.id == id)?;
@@ -718,13 +848,16 @@ fn today(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
     let proposal = &today.proposal;
     let find = |id: TaskId| snapshot.tasks.iter().find(|task| task.id == id);
     let mut rows = Vec::new();
+    let focusing = is_focusing(snapshot);
+    // While focusing only what needs attention is left.
+    let shown = |task: &&Task| !focusing || proposal.attention.iter().any(|a| a.task == task.id);
 
     if let Some(plan) = &today.plan {
-        let selected = plan.selected().count();
+        let selected = plan.selected().filter_map(find).filter(shown).count();
         let done: Vec<_> = plan
             .in_state(PlanItemState::Done)
             .filter_map(find)
-            .filter(|task| matches!(task.state, TaskState::Completed { .. }))
+            .filter(|task| matches!(task.state, TaskState::Completed { .. }) && !focusing)
             .collect();
         if selected + done.len() > 0 {
             rows.push(Row::heading(strings::priorities(
@@ -732,7 +865,7 @@ fn today(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
                 DailyPlan::MAX_PRIORITIES,
             )));
         }
-        for task in plan.selected().filter_map(find) {
+        for task in plan.selected().filter_map(find).filter(shown) {
             let row = task_row(task, snapshot, dates);
             let suggestions = &proposal.suggestions;
             let slot = suggestions.iter().find(|s| s.task == task.id);
@@ -749,11 +882,14 @@ fn today(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
             ..task_row(task, snapshot, dates)
         }));
     } else if !proposal.suggestions.is_empty() {
-        rows.push(Row::heading(strings::SUGGESTIONS));
-        for suggestion in &proposal.suggestions {
-            if let Some(task) = find(suggestion.task) {
-                rows.push(suggestion_row(suggestion, task, snapshot, dates));
-            }
+        let suggestions = proposal.suggestions.iter().filter_map(|suggestion| {
+            let task = find(suggestion.task).filter(|task| shown(task))?;
+            Some(suggestion_row(suggestion, task, snapshot, dates))
+        });
+        let suggestions: Vec<Row> = suggestions.collect();
+        if !suggestions.is_empty() {
+            rows.push(Row::heading(strings::SUGGESTIONS));
+            rows.extend(suggestions);
         }
     }
 
@@ -783,7 +919,7 @@ fn today(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
     }
 
     let routines = todays_routines(snapshot, dates);
-    if !routines.is_empty() {
+    if !routines.is_empty() && !focusing {
         rows.push(Row::heading(strings::TODAY_ROUTINES));
         rows.extend(routines);
     }
@@ -846,6 +982,9 @@ fn suggestion_row(
 fn card(snapshot: &Snapshot, dates: &dyn DateText) -> Option<Card> {
     let today = &snapshot.today;
     let proposal = &today.proposal;
+    if let Some(session) = &snapshot.focus {
+        return Some(focus_card(session, snapshot));
+    }
     let Some(plan) = &today.plan else {
         if !snapshot.tasks.iter().any(|t| t.state == TaskState::Open) {
             return None;
@@ -917,12 +1056,55 @@ fn card(snapshot: &Snapshot, dates: &dyn DateText) -> Option<Card> {
         title: next_action(task).to_owned(),
         text: lines.join("\n"),
         buttons: vec![
+            act(Action::Start),
             act(Action::Complete),
             act(Action::Stuck),
             act(Action::Postpone),
             CardButton::Adjust,
         ],
     })
+}
+
+fn focus_card(session: &FocusSession, snapshot: &Snapshot) -> Card {
+    let task = snapshot.tasks.iter().find(|t| Some(t.id) == session.task);
+    let title = task.map_or(strings::FOCUS_FREE, next_action);
+    let whole = task.filter(|task| task.content.next_action.is_some());
+    let time = strings::focus_time(
+        session.active_seconds / 60,
+        session.planned.map(|time| time.minutes()),
+    );
+    let details = join([
+        whole.map(|task| task.content.title.as_str().to_owned()),
+        Some(time),
+    ]);
+    let (label, note, toggle) = match session.state {
+        FocusState::Paused { interrupted: true } => (
+            strings::FOCUS_INTERRUPTED,
+            Some(strings::FOCUS_INTERRUPTED_TEXT),
+            CardButton::Resume,
+        ),
+        FocusState::Paused { .. } => (strings::FOCUS_PAUSED, None, CardButton::Resume),
+        FocusState::Running | FocusState::Ended { .. } => {
+            let over = session.reached_plan().then_some(strings::FOCUS_REACHED);
+            (strings::FOCUSING, over, CardButton::Pause)
+        }
+    };
+    let lines: Vec<&str> = [Some(details.as_str()), note]
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut buttons = vec![toggle, CardButton::Finish];
+    // The step can be stuck now that it has been tried.
+    if let Some(task) = task.filter(|task| task.state == TaskState::Open) {
+        buttons.push(CardButton::FinishDone(task.id));
+        buttons.push(CardButton::Task(Action::Stuck, task.id));
+    }
+    Card {
+        label,
+        title: title.to_owned(),
+        text: lines.join("\n"),
+        buttons,
+    }
 }
 
 fn join<const N: usize>(parts: [Option<String>; N]) -> String {
@@ -1134,8 +1316,8 @@ mod tests {
     use chrono::{Datelike, NaiveTime, TimeZone, Utc};
     use ritmo_app::Today;
     use ritmo_core::{
-        Capacity, CapturedText, Estimate, EventDraft, LocalDay, NoteDraft, PlanMode, PlanningInput,
-        ProjectDraft, RoutineDraft, RoutineRecord, TaskDraft, propose,
+        Capacity, CapturedText, Estimate, EventDraft, FocusId, LocalDay, NoteDraft, PlanMode,
+        PlanningInput, ProjectDraft, RoutineDraft, TaskDraft, propose,
     };
 
     struct Iso;
@@ -1199,6 +1381,8 @@ mod tests {
             projects: vec![],
             routines: vec![],
             records: vec![],
+            focus: None,
+            last_review: None,
             today: Today {
                 date: now().date_naive(),
                 timezone: chrono_tz::Europe::Madrid,
@@ -1345,6 +1529,80 @@ mod tests {
                 "overdue"
             ]
         );
+    }
+
+    #[test]
+    fn focusing_hides_the_rest_but_never_what_is_overdue() {
+        let first = task("Pay", None, 1);
+        let late = task("Late", Some(-1), 1);
+        let hidden = task("Hidden", None, 1);
+        let left_out = task("Left out", Some(-2), 1);
+        let plan = plan(&[first.id, late.id, hidden.id]);
+        let id = first.id;
+        let tasks = vec![first, late, hidden, left_out];
+        let mut snapshot = planned(tasks, vec![], Some(plan));
+        let quarter = Estimate::from_minutes(15).ok();
+        let session = FocusSession::start(FocusId::random(), Some(id), quarter, now());
+        snapshot.focus = Some(session.beat(now() + Duration::seconds(125)));
+        let screen = show(&snapshot, Section::Today, 0);
+        assert_eq!(
+            titles(&screen),
+            [
+                "Your priorities (1 of 3)",
+                "Late",
+                strings::ATTENTION,
+                "Left out"
+            ]
+        );
+        let card = screen.card.unwrap();
+        assert_eq!(
+            (card.label, card.title.as_str(), card.text.as_str()),
+            (strings::FOCUSING, "Pay", "2 of 15 min")
+        );
+        assert_eq!(notices(&snapshot, &Iso).len(), 1);
+
+        // Once paused, everything is back and there is no alarm.
+        snapshot.focus = Some(session.interrupt());
+        let screen = show(&snapshot, Section::Today, 0);
+        assert!(titles(&screen).contains(&"Hidden"));
+        let card = screen.card.unwrap();
+        assert_eq!(card.label, strings::FOCUS_INTERRUPTED);
+        assert_eq!(card.buttons[0], CardButton::Resume);
+        assert!(notices(&snapshot, &Iso).is_empty());
+    }
+
+    #[test]
+    fn the_review_gathers_the_week_and_can_be_empty() {
+        let mut waiting = task("Waiting", None, 1);
+        waiting.content.waiting_for = Some("Ana".into());
+        let tasks = vec![
+            task("Late", Some(-1), 1),
+            task("Far", Some(20), 1),
+            waiting,
+            task("Quiet", None, 1),
+        ];
+        let mut snapshot = snapshot(tasks, vec![]);
+        let draft = ProjectDraft {
+            title: Title::new("House").unwrap(),
+            outcome: None,
+            state: ProjectState::Active,
+        };
+        snapshot.projects = vec![Project::create(ProjectId::random(), draft, now())];
+        let screen = show(&snapshot, Section::Review, 0);
+        assert_eq!(
+            titles(&screen),
+            [
+                strings::REVIEW_DUE,
+                "Late",
+                strings::REVIEW_PROJECTS,
+                "House",
+                strings::REVIEW_WAITING,
+                "Waiting"
+            ]
+        );
+        let empty = show(&planned(vec![], vec![], None), Section::Review, 0);
+        assert!(empty.rows.is_empty());
+        assert_eq!(empty.caption, strings::REVIEW_CAPTION);
     }
 
     #[test]

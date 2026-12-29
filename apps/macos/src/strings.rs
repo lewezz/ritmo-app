@@ -13,6 +13,7 @@ pub const AGENDA: &str = "Agenda";
 pub const PROJECTS: &str = "Projects";
 pub const NOTES: &str = "Notes";
 pub const ROUTINES: &str = "Routines";
+pub const REVIEW: &str = "Review";
 pub const SECTIONS_LABEL: &str = "Sections";
 
 pub const CAPTURE_PLACEHOLDER: &str = "What’s on your mind?";
@@ -62,6 +63,32 @@ pub const ALL_PROJECTS: &str = "‹ All Projects";
 pub const PROJECT_NOTES: &str = "Notes";
 pub const PROJECT_OPEN: &str = "Open tasks";
 pub const PROJECT_DONE: &str = "Done";
+pub const REVIEW_CAPTION: &str = "Optional and short: look at what helps and leave the rest.";
+pub const EMPTY_REVIEW: &str = "There is nothing to review.";
+pub const REVIEW_INBOX: &str = "Still in the inbox";
+pub const REVIEW_DUE: &str = "Due in the next 7 days, or before";
+pub const REVIEW_EVENTS: &str = "In the agenda for the next 7 days";
+pub const REVIEW_PROJECTS: &str = "Projects without a next step";
+pub const REVIEW_WAITING: &str = "Waiting for something";
+pub const REVIEW_ROUTINES: &str = "Routines: do they still help?";
+pub const FINISH_REVIEW: &str = "Finish Review";
+pub const REVIEW_SAVED: &str = "Review noted.";
+pub const FOCUSING: &str = "Focusing";
+pub const FOCUS_PAUSED: &str = "Paused";
+pub const FOCUS_INTERRUPTED: &str = "Interrupted";
+pub const FOCUS_FREE: &str = "Focus session";
+pub const FOCUS_INTERRUPTED_TEXT: &str =
+    "Ritmo was closed or the Mac was asleep. That time is not counted.";
+pub const FOCUS_REACHED: &str =
+    "The time you planned is over. Go on or end the session, as you like.";
+pub const FOCUS_REACHED_TITLE: &str = "The time you planned is over";
+pub const FOCUS_CAPTION: &str = "The rest is hidden while you focus, except what needs attention.";
+pub const FOCUS_ENDED: &str = "Session ended.";
+pub const FOCUS_NOTE: &str =
+    "You will be told when the time is over. Nothing is marked as done for you.";
+pub const PAUSE: &str = "Pause";
+pub const RESUME: &str = "Resume";
+pub const END_SESSION: &str = "End Session";
 pub const ROUTINES_CAPTION: &str = "When something happens, do something small.";
 pub const EMPTY_ROUTINES: &str =
     "You have no routines.\nTie a small action to something you already do every day.";
@@ -108,6 +135,9 @@ pub const CONVERT_EVENT: &str = "Make Appointment…";
 pub const CONVERT_NOTE: &str = "Make Note";
 pub const OPEN_PROJECT: &str = "Show Project";
 pub const NEW_NOTE: &str = "New Note…";
+pub const START: &str = "Start";
+pub const START_TIMED: &str = "Start with a Timer…";
+pub const START_FREE: &str = "Focus Without a Task";
 pub const SKIP: &str = "Skip";
 pub const NEW_ROUTINE: &str = "New Routine…";
 pub const NEW_PROJECT: &str = "New Project…";
@@ -152,6 +182,8 @@ pub const FIELD_STATE: &str = "State:";
 pub const ON_HOLD_LONG: &str = "On hold: its tasks are not suggested";
 pub const EDITOR_ROUTINE_CREATE: &str = "New Routine";
 pub const EDITOR_ROUTINE_EDIT: &str = "Edit Routine";
+pub const EDITOR_FOCUS: &str = "Start with a Timer";
+pub const FIELD_FOCUS_TIME: &str = "Tell me after:";
 pub const FIELD_CUE: &str = "When:";
 pub const FIELD_CUE_HINT: &str = "“I finish breakfast”";
 pub const FIELD_ACTION: &str = "Then:";
@@ -330,6 +362,28 @@ pub fn routine(cue: &str, action: &str) -> String {
     format!("{cue} → {action}")
 }
 
+/// Minutes worked and, if there is one, the planned time.
+pub fn focus_time(minutes: u32, planned: Option<u16>) -> String {
+    match planned {
+        Some(planned) => format!("{minutes} of {planned} min"),
+        None => format!("{minutes} min"),
+    }
+}
+
+pub fn last_review(date: &str) -> String {
+    format!("Last review: {date}. {REVIEW_CAPTION}")
+}
+
+/// Neutral on purpose: neither a score nor a goal.
+pub fn routine_week(done: usize, skipped: usize) -> String {
+    match (done, skipped) {
+        (0, 0) => "nothing noted in the last 7 days".to_owned(),
+        (done, 0) => format!("done {done} in the last 7 days"),
+        (0, skipped) => format!("skipped {skipped} in the last 7 days"),
+        _ => format!("done {done} and skipped {skipped} in the last 7 days"),
+    }
+}
+
 pub fn at_least(minimum: &str) -> String {
     format!("at least: {minimum}")
 }
@@ -501,6 +555,9 @@ pub fn domain_error(error: &DomainError) -> String {
         }
         DomainError::PlanFull { max } => {
             format!("Today already has {max} priorities. Remove one to add another.")
+        }
+        DomainError::SessionOpen => {
+            "There is already a focus session. End it in Today first.".to_owned()
         }
         DomainError::NoWeekdays => "Choose at least one day.".to_owned(),
         DomainError::EndsBeforeStart => "The end must be after the start.".into(),

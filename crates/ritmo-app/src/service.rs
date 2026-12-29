@@ -1,11 +1,11 @@
 use chrono::{Duration, NaiveDate};
 use chrono_tz::Tz;
 use ritmo_core::{
-    CalendarEvent, Capacity, CapturedText, DailyPlan, DomainError, EventDraft, EventId, InboxItem,
-    InboxItemId, LocalDay, Note, NoteDraft, NoteId, PlanItem, PlanItemState, PlanMode,
-    PlanningInput, PlanningProposal, Project, ProjectDraft, ProjectId, ProjectState, Record,
-    Revision, Routine, RoutineDraft, RoutineId, RoutineMark, RoutineRecord, Task, TaskDraft,
-    TaskId, TaskState, Timestamp, WorkHours, is_available, propose,
+    CalendarEvent, Capacity, CapturedText, DailyPlan, DomainError, Estimate, EventDraft, EventId,
+    FocusId, FocusSession, InboxItem, InboxItemId, LocalDay, Note, NoteDraft, NoteId, PlanItem,
+    PlanItemState, PlanMode, PlanningInput, PlanningProposal, Project, ProjectDraft, ProjectId,
+    ProjectState, Record, Revision, Routine, RoutineDraft, RoutineId, RoutineMark, RoutineRecord,
+    Task, TaskDraft, TaskId, TaskState, Timestamp, WorkHours, is_available, propose,
 };
 
 use crate::{AnyRecord, AppError, Clock, PlanChange, Records, Repository, RepositoryError};
@@ -73,6 +73,9 @@ pub struct Snapshot {
     /// Of the last seven dates, today included.
     pub records: Vec<RoutineRecord>,
     pub today: Today,
+    /// The one that is not finished, running or not.
+    pub focus: Option<FocusSession>,
+    pub last_review: Option<NaiveDate>,
     pub undo: Option<UndoKind>,
 }
 
@@ -145,6 +148,8 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
             projects,
             routines: self.repository.all()?,
             records: self.repository.routine_records(since)?,
+            focus: self.repository.open_session()?,
+            last_review: self.repository.last_review()?,
             undo: self.undo.last().map(|entry| entry.kind),
         })
     }
@@ -292,6 +297,77 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
 
     pub fn create_routine(&mut self, draft: RoutineDraft) -> Result<RoutineId, AppError> {
         self.create(UndoKind::CreateRoutine, RoutineId::random(), draft)
+    }
+
+    /// Starts to work on something, for as long as the user wants.
+    pub fn start_focus(
+        &mut self,
+        task: Option<TaskId>,
+        planned: Option<Estimate>,
+    ) -> Result<FocusId, AppError> {
+        if self.repository.open_session()?.is_some() {
+            return Err(DomainError::SessionOpen.into());
+        }
+        if let Some(id) = task {
+            let task = self.repository.task(id)?.ok_or(AppError::NotFound)?;
+            if task.state != TaskState::Open {
+                return Err(DomainError::InvalidTransition.into());
+            }
+        }
+        let session = FocusSession::start(FocusId::random(), task, planned, self.clock.now());
+        self.repository.insert_session(&session)?;
+        Ok(session.id)
+    }
+
+    pub fn pause_focus(&mut self) -> Result<(), AppError> {
+        self.change_focus(FocusSession::pause)
+    }
+
+    pub fn resume_focus(&mut self) -> Result<(), AppError> {
+        self.change_focus(FocusSession::resume)
+    }
+
+    /// Ends the session. Its task stays as it is.
+    pub fn finish_focus(&mut self) -> Result<(), AppError> {
+        self.change_focus(FocusSession::finish)
+    }
+
+    /// Counts the time of the running session. To be called every minute.
+    pub fn tick(&mut self) -> Result<(), AppError> {
+        self.update_running(|session, now| session.beat(now))
+    }
+
+    /// The app has just opened: if a session was running, nobody knows what
+    /// happened since, so the user decides whether to go on.
+    pub fn recover(&mut self) -> Result<(), AppError> {
+        self.update_running(|session, _| session.interrupt())
+    }
+
+    fn update_running(
+        &mut self,
+        change: impl FnOnce(&FocusSession, Timestamp) -> FocusSession,
+    ) -> Result<(), AppError> {
+        let session = self.repository.open_session()?;
+        if let Some(session) = session.filter(FocusSession::is_running) {
+            let after = change(&session, self.clock.now());
+            self.repository.update_session(&after, session.revision)?;
+        }
+        Ok(())
+    }
+
+    fn change_focus(
+        &mut self,
+        change: impl FnOnce(&FocusSession, Timestamp) -> Result<FocusSession, DomainError>,
+    ) -> Result<(), AppError> {
+        let session = self.repository.open_session()?.ok_or(AppError::NotFound)?;
+        let after = change(&session, self.clock.now())?;
+        Ok(self.repository.update_session(&after, session.revision)?)
+    }
+
+    /// Notes that the weekly review was made today. Nothing depends on it.
+    pub fn finish_review(&mut self) -> Result<(), AppError> {
+        let today = self.local_date();
+        Ok(self.repository.set_last_review(today)?)
     }
 
     /// Notes whether a routine was done on a date, or with `None` forgets it.

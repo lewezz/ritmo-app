@@ -3,7 +3,7 @@ use std::thread::{self, JoinHandle};
 
 use chrono::NaiveDate;
 use ritmo_core::{
-    Capacity, EventDraft, EventId, InboxItemId, LocalDay, NoteDraft, NoteId, PlanMode,
+    Capacity, Estimate, EventDraft, EventId, InboxItemId, LocalDay, NoteDraft, NoteId, PlanMode,
     ProjectDraft, ProjectId, ProjectState, Revision, RoutineDraft, RoutineId, RoutineMark,
     TaskDraft, TaskId, WorkHours,
 };
@@ -23,7 +23,13 @@ pub enum RecordId {
 /// Requests the UI can make. One command produces exactly one [`Event::Finished`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    /// Looks at the clock again.
     Refresh,
+    StartFocus(Option<TaskId>, Option<Estimate>),
+    PauseFocus,
+    ResumeFocus,
+    FinishFocus,
+    FinishReview,
     Capture(String),
     SaveDraft(String),
     Convert(InboxItemId, TaskDraft),
@@ -97,7 +103,8 @@ impl Worker {
             .name("ritmo-storage".into())
             .spawn(move || {
                 let opened = open().and_then(|repository| {
-                    let ritmo = Ritmo::new(repository, clock);
+                    let mut ritmo = Ritmo::new(repository, clock);
+                    ritmo.recover()?;
                     let draft = ritmo.capture_draft()?;
                     let snapshot = ritmo.snapshot()?;
                     Ok((ritmo, draft, snapshot))
@@ -146,7 +153,12 @@ impl Drop for Worker {
 
 fn run<R: Repository, C: Clock>(ritmo: &mut Ritmo<R, C>, command: Command) -> Result<(), AppError> {
     match command {
-        Command::Refresh => Ok(()),
+        Command::Refresh => ritmo.tick(),
+        Command::StartFocus(task, planned) => ritmo.start_focus(task, planned).map(drop),
+        Command::PauseFocus => ritmo.pause_focus(),
+        Command::ResumeFocus => ritmo.resume_focus(),
+        Command::FinishFocus => ritmo.finish_focus(),
+        Command::FinishReview => ritmo.finish_review(),
         Command::Capture(text) => ritmo.capture(&text).map(drop),
         Command::SaveDraft(text) => ritmo.save_capture_draft(&text),
         Command::Convert(id, draft) => ritmo.convert_to_task(id, draft).map(drop),

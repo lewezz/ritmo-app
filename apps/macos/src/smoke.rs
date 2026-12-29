@@ -423,6 +423,35 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
         step("the step is now the next action", |c| {
             c.sheet().is_none() && card_text(c).1 == "Open the bill"
         }),
+        step("⌘L starts it", |c| shortcut(c, "l")),
+        step("focusing hides the other rows", |c| {
+            card_text(c) == (strings::FOCUSING.into(), "Open the bill".into())
+                && row_titles(c).is_empty()
+        }),
+        shoot(&output, "5-focus"),
+        step("pause", |c| press_card(c, |b| b == CardButton::Pause)),
+        step("the rows are back", |c| {
+            card_text(c).0 == strings::FOCUS_PAUSED && row_titles(c).len() == 2
+        }),
+        step("end the session", |c| {
+            press_card(c, |b| b == CardButton::Finish)
+        }),
+        step("the task is still open", |c| {
+            card_text(c).0 == strings::NEXT_ACTION && task_is(c, |s| s == TaskState::Open)
+        }),
+        step("⌥⌘L asks for how long", |c| {
+            shortcut_with(c, "l", NSEventModifierFlags::Option) && c.sheet().is_some()
+        }),
+        shoot(&output, "5-timer"),
+        step("start with the timer", save_sheet),
+        step("the session has a planned time", |c| {
+            c.sheet().is_none()
+                && c.snapshot()
+                    .and_then(|s| s.focus.clone())
+                    .is_some_and(|f| f.planned_end().is_some())
+        }),
+        step("end it", |c| press_card(c, |b| b == CardButton::Finish)),
+        step("it ended", |c| card_text(c).0 == strings::NEXT_ACTION),
         // Programmatic selection skips `shouldSelectRow`, so clicking a heading
         // is not covered here.
         step("select the priority below the heading", |c| {
@@ -648,6 +677,25 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
                 .is_some_and(|s| s.records.len() == 1 && s.tasks.len() == 1)
         }),
         shoot(&output, "15-today-routine"),
+        step("⌘8 opens the review", |c| {
+            shortcut(c, "8") && row_titles(c).contains(&strings::REVIEW_ROUTINES.to_owned())
+        }),
+        shoot(&output, "16-review"),
+        step("finish the review", |c| {
+            let Some(ui) = c.ui() else { return false };
+            // SAFETY: a nil sender is valid for performClick.
+            unsafe { ui.create.performClick(None) };
+            true
+        }),
+        step("the review is noted", |c| {
+            c.snapshot().is_some_and(|s| s.last_review.is_some())
+        }),
+        step("focus on something without a task", |c| {
+            c.send(Command::StartFocus(None, None))
+        }),
+        step("it is running in Today", |c| {
+            card_text(c) == (strings::FOCUSING.into(), strings::FOCUS_FREE.into())
+        }),
         // Undoing asks for the key window, and someone may be using the Mac.
         step(
             "⌘N focuses capture; ⌘Z undoes typing, not the task",
@@ -715,6 +763,12 @@ fn remind_steps() -> Vec<Step> {
             let pending = c.notifications().pending.borrow();
             pending.iter().any(|(key, _)| key.starts_with("task:"))
         }),
+        step("focus on something", |c| {
+            c.send(Command::StartFocus(None, None))
+        }),
+        step("quit while focusing", |c| {
+            card_text(c).0 == strings::FOCUSING
+        }),
     ]
 }
 
@@ -728,6 +782,9 @@ fn delivered_steps() -> Vec<Step> {
                 .filter(|key| key.starts_with("task:"))
                 .count()
                 == 1
+        }),
+        step("quitting paused the session", |c| {
+            card_text(c).0 == strings::FOCUS_PAUSED
         }),
         clean(),
     ]
@@ -759,6 +816,9 @@ fn read_steps(output: PathBuf) -> Vec<Step> {
                 titles == ["Dentist", "Call Íñigo", "Pay the bill"]
                     && s.inbox[1].state == InboxState::ConvertedToEvent(s.events[1].id)
             })
+        }),
+        step("the killed session is interrupted, not running", |c| {
+            card_text(c).0 == strings::FOCUS_INTERRUPTED && c.send(Command::FinishFocus)
         }),
         step("the note and its project survived the kill", |c| {
             c.snapshot().is_some_and(|s| {
@@ -808,6 +868,6 @@ fn fail_steps(output: PathBuf) -> Vec<Step> {
         step("reported as not saved, and the text is kept", |c| {
             status(c).starts_with(strings::NOT_SAVED) && field(c) == TEXT
         }),
-        shoot(&output, "16-failure"),
+        shoot(&output, "17-failure"),
     ]
 }

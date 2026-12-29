@@ -19,7 +19,7 @@ use crate::strings;
 
 /// Most actions with a button. The rest of the row are only in the menu.
 const ACTION_BUTTONS: usize = 5;
-const CARD_BUTTONS: usize = 4;
+const CARD_BUTTONS: usize = 5;
 
 /// Highlighted area at the top of Today.
 pub struct CardView {
@@ -317,7 +317,7 @@ impl MainWindow {
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str(strings::APP_NAME));
         window.setContentViewController(Some(&split));
-        window.setContentMinSize(NSSize::new(730.0, 500.0));
+        window.setContentMinSize(NSSize::new(770.0, 500.0));
         window.setContentSize(NSSize::new(860.0, 620.0));
         window.center();
         window.setFrameAutosaveName(ns_string!("main"));

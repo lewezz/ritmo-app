@@ -5,6 +5,7 @@
 
 mod error;
 mod event;
+mod focus;
 mod ids;
 mod inbox;
 mod note;
@@ -20,7 +21,8 @@ mod values;
 
 pub use error::DomainError;
 pub use event::{CalendarEvent, EventDraft, EventKind};
-pub use ids::{EventId, InboxItemId, NoteId, ProjectId, RoutineId, TaskId};
+pub use focus::{FocusSession, FocusState};
+pub use ids::{EventId, FocusId, InboxItemId, NoteId, ProjectId, RoutineId, TaskId};
 pub use inbox::{InboxItem, InboxState};
 pub use note::{Note, NoteDraft};
 pub use plan::{

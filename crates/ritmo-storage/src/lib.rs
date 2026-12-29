@@ -11,8 +11,8 @@ use std::time::Duration;
 use chrono::NaiveDate;
 use ritmo_app::{AnyRecord, PlanChange, Repository, RepositoryError};
 use ritmo_core::{
-    Capacity, DailyPlan, InboxItem, InboxItemId, Revision, RoutineId, RoutineMark, RoutineRecord,
-    Task, TaskId, WorkHours,
+    Capacity, DailyPlan, Estimate, FocusId, FocusSession, FocusState, InboxItem, InboxItemId,
+    Revision, RoutineId, RoutineMark, RoutineRecord, Task, TaskId, WorkHours,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -22,6 +22,7 @@ type Result<T> = std::result::Result<T, RepositoryError>;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const CAPTURE_DRAFT: &str = "capture_draft";
+const LAST_REVIEW: &str = "last_review";
 const LAST_USE: &str = "last_meaningful_use";
 
 pub(crate) fn storage_error(error: rusqlite::Error) -> RepositoryError {
@@ -67,6 +68,13 @@ impl SqliteRepository {
             })
             .optional()
             .map_err(storage_error)
+    }
+
+    fn date_setting(&self, key: &str) -> Result<Option<NaiveDate>> {
+        self.setting(key)?
+            .map(|text| text.parse())
+            .transpose()
+            .map_err(|e| RepositoryError::Corrupt(format!("{key}: {e}")))
     }
 
     fn set_setting(&mut self, key: &str, value: &str) -> Result<()> {
@@ -214,6 +222,51 @@ fn update_item(tx: &Transaction<'_>, item: &InboxItem, expected: Revision) -> Re
         )
         .map_err(storage_error)?;
     exactly_one(changed)
+}
+
+/// Name of the state and when it ended.
+fn session_state(session: &FocusSession) -> (&'static str, Option<i64>) {
+    match session.state {
+        FocusState::Running => ("running", None),
+        FocusState::Paused { interrupted: false } => ("paused", None),
+        FocusState::Paused { interrupted: true } => ("interrupted", None),
+        FocusState::Ended { at } => ("ended", Some(at.timestamp_micros())),
+    }
+}
+
+fn read_session(row: &rusqlite::Row<'_>) -> Result<FocusSession> {
+    fn get<T: rusqlite::types::FromSql>(row: &rusqlite::Row<'_>, column: &str) -> Result<T> {
+        row.get(column).map_err(storage_error)
+    }
+    let id: String = get(row, "id")?;
+    let ended_at: Option<i64> = get(row, "ended_at")?;
+    let state: String = get(row, "state")?;
+    let state = match (state.as_str(), ended_at) {
+        ("running", None) => FocusState::Running,
+        ("paused", None) => FocusState::Paused { interrupted: false },
+        ("interrupted", None) => FocusState::Paused { interrupted: true },
+        ("ended", Some(at)) => FocusState::Ended {
+            at: rows::instant(&id, at)?,
+        },
+        (other, _) => return Err(rows::corrupt(&id, format!("state {other}"))),
+    };
+    let task: Option<String> = get(row, "task_id")?;
+    let planned: Option<u32> = get(row, "planned_minutes")?;
+    Ok(FocusSession {
+        id: FocusId::from_uuid(rows::uuid(&id)?),
+        task: task
+            .map(|task| rows::uuid(&task).map(TaskId::from_uuid))
+            .transpose()?,
+        planned: planned
+            .map(Estimate::from_minutes)
+            .transpose()
+            .map_err(|e| rows::corrupt(&id, e))?,
+        state,
+        active_seconds: get(row, "active_seconds")?,
+        started_at: rows::instant(&id, get(row, "started_at")?)?,
+        last_seen: rows::instant(&id, get(row, "last_seen_at")?)?,
+        revision: get(row, "revision")?,
+    })
 }
 
 impl Repository for SqliteRepository {
@@ -533,10 +586,74 @@ impl Repository for SqliteRepository {
     }
 
     fn last_use(&self) -> Result<Option<NaiveDate>> {
-        self.setting(LAST_USE)?
-            .map(|text| text.parse())
+        self.date_setting(LAST_USE)
+    }
+
+    fn last_review(&self) -> Result<Option<NaiveDate>> {
+        self.date_setting(LAST_REVIEW)
+    }
+
+    fn set_last_review(&mut self, date: NaiveDate) -> Result<()> {
+        self.set_setting(LAST_REVIEW, &date.to_string())
+    }
+
+    fn open_session(&self) -> Result<Option<FocusSession>> {
+        self.connection
+            .query_row(
+                "SELECT * FROM focus_sessions WHERE state <> 'ended'",
+                [],
+                |row| Ok(read_session(row)),
+            )
+            .optional()
+            .map_err(storage_error)?
             .transpose()
-            .map_err(|e| RepositoryError::Corrupt(format!("{LAST_USE}: {e}")))
+    }
+
+    fn insert_session(&mut self, session: &FocusSession) -> Result<()> {
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO focus_sessions
+                     (id, task_id, planned_minutes, state, active_seconds, started_at,
+                      last_seen_at, ended_at, revision)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    session.id.to_string(),
+                    session.task.map(|id| id.to_string()),
+                    session.planned.map(|time| time.minutes()),
+                    session_state(session).0,
+                    session.active_seconds,
+                    session.started_at.timestamp_micros(),
+                    session.last_seen.timestamp_micros(),
+                    session_state(session).1,
+                    session.revision,
+                ],
+            )
+            .map_err(storage_error)
+            .map(drop)
+        })
+    }
+
+    /// Its task and its plan never change.
+    fn update_session(&mut self, session: &FocusSession, expected: Revision) -> Result<()> {
+        self.write(|tx| {
+            let (state, ended_at) = session_state(session);
+            let changed = tx.execute(
+                "UPDATE focus_sessions
+                 SET state = ?2, active_seconds = ?3, last_seen_at = ?4, ended_at = ?5,
+                     revision = ?6
+                 WHERE id = ?1 AND revision = ?7",
+                params![
+                    session.id.to_string(),
+                    state,
+                    session.active_seconds,
+                    session.last_seen.timestamp_micros(),
+                    ended_at,
+                    session.revision,
+                    expected,
+                ],
+            );
+            exactly_one(changed.map_err(storage_error)?)
+        })
     }
 
     fn set_last_use(&mut self, date: NaiveDate) -> Result<()> {

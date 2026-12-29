@@ -56,3 +56,7 @@ id_type!(
     /// Stable identifier of a routine.
     RoutineId
 );
+id_type!(
+    /// Stable identifier of a focus session.
+    FocusId
+);

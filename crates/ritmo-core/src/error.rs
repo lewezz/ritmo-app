@@ -19,6 +19,8 @@ pub enum DomainError {
     EndsBeforeStart,
     #[error("no day of the week is chosen")]
     NoWeekdays,
+    #[error("another focus session is not finished")]
+    SessionOpen,
     #[error("the operation is not valid in the current state")]
     InvalidTransition,
 }

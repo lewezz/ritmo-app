@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_calendar.sql"),
     include_str!("../migrations/0004_notes_and_projects.sql"),
     include_str!("../migrations/0005_routines_and_reminders.sql"),
+    include_str!("../migrations/0006_focus_sessions.sql"),
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), RepositoryError> {

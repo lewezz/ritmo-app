@@ -33,7 +33,7 @@ use ritmo_storage::SqliteRepository;
 
 use crate::editor::Editor;
 use crate::event_editor::EventEditor;
-use crate::forms::{NoteEditor, ProjectEditor, RoutineEditor};
+use crate::forms::{FocusEditor, NoteEditor, ProjectEditor, RoutineEditor};
 use crate::notifications::{Notice, Notifications, Permission};
 use crate::presenter::{self, Action, CardButton, RowId, Screen, Section, View};
 use crate::sheet::{Adjust, Sheet, Stuck};
@@ -140,6 +140,11 @@ define_class!(
             if let Some(sheet) = self.sheet() {
                 sheet.frame().show_error(strings::SHEET_OPEN);
                 return NSApplicationTerminateReply::TerminateCancel;
+            }
+            // Nobody is focusing on something with the app closed.
+            let focusing = self.snapshot().and_then(|s| s.focus.clone());
+            if focusing.is_some_and(|session| session.is_running()) {
+                self.send(Command::PauseFocus);
             }
             // Also waits for the commands sent before: the worker is serial.
             if self.ivars().snapshot.borrow().is_none() || !self.send(self.draft_command()) {
@@ -399,9 +404,27 @@ define_class!(
                     }
                 }
                 Some(CardButton::Adjust) => self.adjust(),
+                Some(CardButton::Pause) => {
+                    self.send_visibly(Command::PauseFocus);
+                }
+                Some(CardButton::Resume) => {
+                    self.send_visibly(Command::ResumeFocus);
+                }
+                Some(CardButton::Finish) => {
+                    self.send_visibly(Command::FinishFocus);
+                }
+                Some(CardButton::FinishDone(id)) => {
+                    self.send_visibly(Command::FinishFocus);
+                    self.send_visibly(Command::CompleteTask(id));
+                }
                 Some(CardButton::Task(action, id)) => self.run(action, RowId::Task(id)),
                 None => {}
             }
+        }
+
+        #[unsafe(method(focusFreely:))]
+        fn focus_freely(&self, _sender: Option<&AnyObject>) {
+            self.send_visibly(Command::StartFocus(None, None));
         }
 
         #[unsafe(method(adjustPlan:))]
@@ -616,8 +639,16 @@ impl Controller {
 
     fn finished(&self, command: Command, result: Result<(), AppError>) {
         let new_notices = self.ivars().new_notices.replace(false);
+        if result.is_ok() && matches!(command, Command::StartFocus(..)) {
+            self.select_section(Section::Today);
+        }
         match command {
-            Command::Refresh => {}
+            // Nobody asked for it, so it is only mentioned if it fails.
+            Command::Refresh => {
+                if let Err(error) = result {
+                    self.set_status(&strings::error(&error), true);
+                }
+            }
             Command::SaveDraft(text) => self.draft_saved(text, result),
             Command::Capture(text) => self.capture_finished(&text, result),
             _ if self.ivars().submitted.replace(false) => match (result, self.sheet()) {
@@ -635,6 +666,12 @@ impl Controller {
                 }
                 (Err(error), None) => self.set_status(&strings::not_saved(&error), true),
             },
+            Command::FinishFocus if result.is_ok() => {
+                self.set_status(strings::FOCUS_ENDED, false);
+            }
+            Command::FinishReview if result.is_ok() => {
+                self.set_status(strings::REVIEW_SAVED, false);
+            }
             Command::Undo => match result {
                 Ok(()) => self.set_status(strings::UNDONE, false),
                 Err(error) => self.set_status(&strings::error(&error), true),
@@ -825,8 +862,8 @@ impl Controller {
         row().unwrap_or_default()
     }
 
-    /// The row an action applies to: the selected one or, for the help to
-    /// start, also the next action.
+    /// The row an action applies to: the selected one or, to start or to be
+    /// helped to, also the next action.
     fn target(&self, action: Action) -> Option<RowId> {
         if self.actions().contains(&action) {
             return self.selected();
@@ -835,6 +872,11 @@ impl Controller {
         let buttons = &screen.card.as_ref()?.buttons;
         buttons.iter().find_map(|button| match button {
             CardButton::Task(Action::Stuck, id) if action == Action::Stuck => {
+                Some(RowId::Task(*id))
+            }
+            CardButton::Task(Action::Start, id)
+                if matches!(action, Action::Start | Action::StartTimed) =>
+            {
                 Some(RowId::Task(*id))
             }
             _ => None,
@@ -936,6 +978,8 @@ impl Controller {
                 return;
             }
             (Action::Open, RowId::Project(id)) => {
+                // The review also lists projects. Changing section closes the open one.
+                self.select_section(Section::Projects);
                 self.ivars().project.set(Some(id));
                 return self.render();
             }
@@ -974,6 +1018,14 @@ impl Controller {
                 if let Some(task) = snapshot.tasks.iter().find(|task| task.id == id) {
                     let sheet = Stuck::new(task, tomorrow, self, self.mtm());
                     self.present(Sheet::Stuck(sheet));
+                }
+                return;
+            }
+            (Action::Start, RowId::Task(id)) => Command::StartFocus(Some(id), None),
+            (Action::StartTimed, RowId::Task(id)) => {
+                if let Some(task) = snapshot.tasks.iter().find(|task| task.id == id) {
+                    let editor = FocusEditor::new(task, self, self.mtm());
+                    self.present(Sheet::Focus(editor));
                 }
                 return;
             }
@@ -1017,6 +1069,10 @@ impl Controller {
             },
             Section::Notes => Sheet::Note(NoteEditor::new(None, project, projects, self, mtm)),
             Section::Projects => Sheet::Project(ProjectEditor::new(None, self, mtm)),
+            Section::Review => {
+                self.send_visibly(Command::FinishReview);
+                return;
+            }
             Section::Routines => Sheet::Routine(RoutineEditor::new(None, self, mtm)),
             Section::Today | Section::Inbox | Section::Tasks => {
                 Sheet::Task(Editor::create(project, projects, self, mtm))
@@ -1195,6 +1251,7 @@ impl Controller {
             Section::Notes => strings::NEW_NOTE,
             Section::Projects if !inside => strings::NEW_PROJECT,
             Section::Routines => strings::NEW_ROUTINE,
+            Section::Review => strings::FINISH_REVIEW,
             _ => strings::NEW_TASK,
         };
         ui.create.setTitle(&NSString::from_str(create));

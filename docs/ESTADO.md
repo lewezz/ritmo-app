@@ -8,7 +8,7 @@ Updated: 2026-12-29
 | M1 — vertical flow | Implemented; criteria verified by automatic tests |
 | M2 — planner and Today | Implemented; criteria verified by automatic tests |
 | M3 — agenda and 0.1 | Implemented; criteria verified by automatic tests |
-| M4 — complete organisation | **In progress**: notes, projects, routines and reminders done; focus mode and review pending |
+| M4 — complete organisation | Implemented; criteria verified by automatic tests and, for reminders, on this Mac |
 
 Not labelled 0.1: M0 still needs its manual check, and nobody has tested the app by hand.
 
@@ -20,22 +20,22 @@ by `rusqlite` and `uuid`), not tested.
 
 ## Verified
 
-`scripts/check.sh`, all green: format, 112 tests, clippy with `-D warnings`, release
+`scripts/check.sh`, all green: format, 121 tests, clippy with `-D warnings`, release
 bundle signed ad hoc and smoke test.
 
-- **Domain (47):** rules, next step of a project, projects on hold,
-  weekdays, which reminders must be pending, ranking, capacity, work hours, overlapping appointments,
-  midnight, clock changes (also at midnight), tasks that only fit in pieces, blocks that
+- **Domain (50):** rules, next step of a project, projects on hold, weekdays, active time of a
+  session, which reminders must be pending, ranking, capacity, work hours, overlapping
+  appointments, midnight, clock changes (also at midnight), tasks that only fit in pieces, blocks that
   are not counted twice, and deadlines with a time.
-- **Presentation and forms (29).**
-- **Temporary SQLite (36):** migration from the first and third schemas, links between
-  projects, tasks and notes, inbox to note and back,
-  routines without backlog, reopening, atomicity with a
-  simulated failure, undo, conflicts, damaged file, conversion to appointment and back,
+- **Presentation and forms (31).**
+- **Temporary SQLite (40):** migration from the first and third schemas, links between
+  projects, tasks and notes, inbox to note and back, routines without backlog, sessions
+  that are interrupted and never complete a task, reopening, atomicity with a simulated
+  failure, undo, conflicts, damaged file, conversion to appointment and back,
   and a whole day reopening the app between steps.
 - **Smoke:** real window with key events and menus, from an `.app`: capture, conversion,
   plan, work hours, time block, appointments with an overlap, moving through dates,
-  a project with a note, a routine,
+  a project with a note, a routine, focus sessions (also killed and quit), the review,
   `kill -9` and persistence, draft, failing storage, dark mode and normal quit.
 - **Reminders on this Mac** (smoke, provisional permission): seven pending for a daily
   routine, still seven with the new time after editing, and a task reminder delivered once
@@ -43,9 +43,10 @@ bundle signed ad hoc and smoke test.
 - Two smoke steps need the keyboard (Return in a form, ⌘Z while typing). If someone is using
   another app they are reported as skipped. They passed in the first delivery of M4 and were
   **skipped in the last run**.
-- **Offline:** the whole smoke flow also passes with the network denied by `sandbox-exec`, and the
-  release app opens no sockets (checked with M3). The release app upgrades a database of the previous
-  version without losing records.
+- **Offline:** the whole smoke flow also passes with the network denied by `sandbox-exec`,
+  and the release app opens no sockets.
+- **Upgrade:** the release app upgrades a hand-made database of M3 (schema 3) to schema 6
+  with identical records and no integrity errors.
 
 ## Not verified (needs a person)
 
@@ -73,12 +74,18 @@ inside the process and does not replace this:
 - Events do not repeat. Routines can only be marked for today.
 - The reminder of a routine follows the clock; if the app is not opened for four weeks after
   marking one early, that weekday stops being reminded until it is opened.
-- The "Start" button of the card will come with focus mode (M4).
+- "Start" for a task that is not the next action is in the Item menu (⌘L) and, for
+  suggestions and tasks that need attention, also in a button.
+- Sleeping less than three minutes during a session counts as active time.
+- Finished sessions are stored but their history is not shown.
 - A project has no order of its own for its tasks, and notes have no formatting or search
   (search is M5).
 - Status messages are not announced to VoiceOver.
 - Interface only in English.
 
-## Next: rest of M4
+## Next: M5
 
-Focus mode and short weekly review.
+1. Search in tasks, notes and entries.
+2. Versioned JSON export, and backup and restore that are proven to work.
+3. Measured start-up, capture and lists of 1,000 items.
+4. The manual checks above: they need a person and block labelling 0.1 and 0.2.

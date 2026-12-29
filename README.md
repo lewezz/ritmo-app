@@ -1,7 +1,8 @@
 # Ritmo
 
 Personal organizer for macOS: quick capture, inbox, tasks, agenda,
-projects, notes, routines with local reminders and a realistic daily plan.
+projects, notes, routines with local reminders,
+focus sessions, an optional weekly review and a realistic daily plan.
 Native Rust + AppKit, local SQLite data, no network and no accounts.
 
 Status and tests: [docs/ESTADO.md](docs/ESTADO.md). Specification (in Spanish):
@@ -45,13 +46,14 @@ Settings. There are no reminders with `--data-dir` nor with `cargo run`.
 
 | Shortcut | Action | Shortcut | Action |
 |---|---|---|---|
-| ⌘N | Capture | ⌘1 … ⌘7 | Sections, in the order of the sidebar |
+| ⌘N | Capture | ⌘1 … ⌘8 | Sections, in the order of the sidebar |
 | Return / Esc | Save / leave the field | ⇧⌘N | New task |
 | ⌘T / ⇧⌘T / ⌃⇧⌘T | Make task / appointment / note | ⌥⌘N / ⌃⌘N | New appointment / note |
 | ⌘E / ⌘O | Edit / show project | ⌘B | Reserve time for a task |
 | ⌥⌘← / ⌥⌘→ | Previous / next dates | ⌥⌘T | Agenda: go to today |
 | ⌘D / ⌃⌘S / ⌘R | Done / skip routine / reopen | ⌃⌘P | Postpone to tomorrow |
 | ⌃⌘T / ⌃⌘D | Add to / remove from Today | ⌥⌘↑ | Move priority up |
+| ⌘L / ⌥⌘L | Start / start with a timer | | |
 | ⌘J | Hard to start | ⌘K | Adjust my plan |
 | ⌃⌘A / ⌃⌘R | Archive / Restore | ⌘Z | Undo |
 

@@ -107,6 +107,8 @@ pub fn install(app: &NSApplication, target: &AnyObject, mtm: MainThreadMarker) {
                 "T",
                 NSEventModifierFlags::Shift | NSEventModifierFlags::Control,
             ),
+            Action::Start => ("l", NSEventModifierFlags::empty()),
+            Action::StartTimed => ("l", NSEventModifierFlags::Option),
             Action::Skip => ("s", NSEventModifierFlags::Control),
             Action::Open => ("o", NSEventModifierFlags::empty()),
             Action::Schedule => ("b", NSEventModifierFlags::empty()),
@@ -129,6 +131,7 @@ pub fn install(app: &NSApplication, target: &AnyObject, mtm: MainThreadMarker) {
     }
 
     b.separator(&menu);
+    b.item(&menu, strings::START_FREE, sel!(focusFreely:), "", own);
     b.item(&menu, strings::ADJUST, sel!(adjustPlan:), "k", own);
 
     let menu = b.menu(strings::MENU_VIEW);

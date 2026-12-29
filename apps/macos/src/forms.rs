@@ -12,8 +12,8 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSString, ns_string};
 use ritmo_app::Command;
 use ritmo_core::{
-    CapturedText, Note, NoteDraft, NoteId, Project, ProjectDraft, ProjectId, ProjectState,
-    Revision, Routine, RoutineDraft, RoutineId, Title, Weekdays,
+    CapturedText, Estimate, Note, NoteDraft, NoteId, Project, ProjectDraft, ProjectId,
+    ProjectState, Revision, Routine, RoutineDraft, RoutineId, Task, TaskId, Title, Weekdays,
 };
 
 use crate::editor::{text_area, time_picker};
@@ -220,6 +220,48 @@ impl ProjectEditor {
             Some((id, revision)) => Command::EditProject(id, revision, draft),
             None => Command::CreateProject(draft),
         })
+    }
+}
+
+/// Offered in the menu, in minutes. No evidence backs any of them.
+const FOCUS_MINUTES: [u16; 6] = [10, 15, 25, 45, 60, 90];
+const USUAL_FOCUS: u16 = 25;
+
+/// Asks how long a focus session should be.
+pub struct FocusEditor {
+    pub frame: Frame,
+    task: TaskId,
+    minutes: Choice<u16>,
+}
+
+impl FocusEditor {
+    pub fn new(task: &Task, target: &AnyObject, mtm: MainThreadMarker) -> Self {
+        let options = FOCUS_MINUTES.map(|minutes| (strings::minutes(minutes), minutes));
+        let name = strings::FIELD_FOCUS_TIME;
+        let minutes = Choice::new(name, options.to_vec(), USUAL_FOCUS, mtm);
+        let wrapping = |text| NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
+        let title = wrapping(task.content.title.as_str());
+        title.setMaximumNumberOfLines(3);
+        let note = wrapping(strings::FOCUS_NOTE);
+        note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        let horizontal = NSUserInterfaceLayoutOrientation::Horizontal;
+        let row = stack(horizontal, &[&minutes.popup, &spacer(mtm)], mtm);
+        let grid = form_grid(&[(name, &row as &NSView)], mtm);
+        let views: [&NSView; 3] = [&title, &grid, &note];
+        let frame = Frame::new(strings::EDITOR_FOCUS, &views, strings::START, target, mtm);
+        frame.window.setInitialFirstResponder(Some(&minutes.popup));
+        Self {
+            frame,
+            task: task.id,
+            minutes,
+        }
+    }
+
+    pub fn command(&self) -> Result<Command, String> {
+        let minutes = self.minutes.get().unwrap_or(USUAL_FOCUS);
+        let planned = Estimate::from_minutes(minutes.into());
+        let planned = planned.map_err(|e| strings::domain_error(&e))?;
+        Ok(Command::StartFocus(Some(self.task), Some(planned)))
     }
 }
 

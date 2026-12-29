@@ -7,8 +7,8 @@ use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Weekday};
 use chrono_tz::Tz;
 
 use crate::{
-    CalendarEvent, EventId, Routine, RoutineId, RoutineRecord, Task, TaskId, TaskState, Timestamp,
-    local_instant,
+    CalendarEvent, EventId, FocusId, FocusSession, Routine, RoutineId, RoutineRecord, Task, TaskId,
+    TaskState, Timestamp, local_instant,
 };
 
 /// More would not be useful, and systems limit how many can be pending.
@@ -22,6 +22,8 @@ pub enum ReminderSubject {
     Task(TaskId),
     Event(EventId),
     Routine(RoutineId),
+    /// The planned time of the session ends.
+    Focus(FocusId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +47,7 @@ pub struct ReminderInput<'a> {
     pub events: &'a [CalendarEvent],
     pub routines: &'a [Routine],
     pub records: &'a [RoutineRecord],
+    pub focus: Option<&'a FocusSession>,
 }
 
 /// The next reminders, soonest first. None of them is in the past.
@@ -63,6 +66,13 @@ pub fn reminders(input: &ReminderInput<'_>) -> Vec<Reminder> {
                 at,
             );
         }
+    }
+    if let Some((session, at)) = input.focus.and_then(|s| Some((s, s.planned_end()?))) {
+        once(
+            format!("focus:{}", session.id),
+            ReminderSubject::Focus(session.id),
+            at,
+        );
     }
     for event in input.events.iter().filter(|event| !event.archived) {
         if let Some(minutes) = event.content.remind_minutes {
@@ -141,6 +151,7 @@ mod tests {
             events,
             routines,
             records,
+            focus: None,
         })
     }
 

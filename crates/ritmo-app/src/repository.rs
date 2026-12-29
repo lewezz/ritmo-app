@@ -1,8 +1,8 @@
 use chrono::NaiveDate;
 use ritmo_core::{
-    CalendarEvent, Capacity, DailyPlan, EventDraft, EventId, InboxItem, InboxItemId, Note,
-    NoteDraft, NoteId, Project, ProjectDraft, ProjectId, Record, Revision, Routine, RoutineDraft,
-    RoutineId, RoutineMark, RoutineRecord, Task, TaskId, WorkHours,
+    CalendarEvent, Capacity, DailyPlan, EventDraft, EventId, FocusSession, InboxItem, InboxItemId,
+    Note, NoteDraft, NoteId, Project, ProjectDraft, ProjectId, Record, Revision, Routine,
+    RoutineDraft, RoutineId, RoutineMark, RoutineRecord, Task, TaskId, WorkHours,
 };
 
 use crate::RepositoryError;
@@ -138,6 +138,14 @@ pub trait Repository:
     fn set_last_use(&mut self, date: NaiveDate) -> Result<()>;
 
     /// Text typed in the capture field and not yet submitted.
+    /// The focus session that is not finished. There is one at most.
+    fn open_session(&self) -> Result<Option<FocusSession>>;
+    fn insert_session(&mut self, session: &FocusSession) -> Result<()>;
+    fn update_session(&mut self, session: &FocusSession, expected: Revision) -> Result<()>;
+
+    fn last_review(&self) -> Result<Option<NaiveDate>>;
+    fn set_last_review(&mut self, date: NaiveDate) -> Result<()>;
+
     fn capture_draft(&self) -> Result<String>;
     fn set_capture_draft(&mut self, text: &str) -> Result<()>;
 }

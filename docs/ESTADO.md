@@ -1,66 +1,38 @@
-# Estado de Ritmo
+# Ritmo status
 
-Actualizado: 2026-12-28
+Updated: 2026-12-29
 
-| Fase | Estado |
+| Phase | Status |
 |---|---|
-| M0 — prueba técnica | Implementada. **Falta la comprobación manual** de VoiceOver y foco |
-| M1 — flujo vertical | Implementada; criterios verificados con pruebas automáticas |
-| M2 — planificador y Hoy | Implementada; criterios verificados con pruebas automáticas |
-| M3 — agenda y 0.1 | **Siguiente.** Sin empezar |
+| M0 — technical proof | Implemented. **Manual check** of VoiceOver and focus pending |
+| M1 — vertical flow | Implemented; criteria verified by automatic tests |
+| M2 — planner and Today | Implemented; criteria verified by automatic tests |
+| M3 — agenda and 0.1 | In progress |
 
-No es todavía la 0.1: falta la agenda y nadie ha usado la app a mano.
+This is not 0.1 yet: the agenda is missing and nobody has tested the app by hand.
 
-## Entorno
+## Environment
 
-macOS 27.2.1 (26B131), arm64, Command Line Tools con SDK 27.2, sin usar Xcode.
-Rust no estaba instalado: se instaló rustc/cargo 1.101.0 con rustup, perfil mínimo,
-sin modificar `.zshrc`. MSRV declarada 1.89 (la exigen `rusqlite` y `uuid`), no probada.
+macOS 27.2.1 (26B131), arm64, Command Line Tools with SDK 27.2, Xcode not used.
+rustc/cargo 1.101.0 installed with rustup, minimal profile. Declared MSRV 1.89 (required
+by `rusqlite` and `uuid`), not tested.
 
-## Verificado
+## Verified
 
-`scripts/check.sh` completo, sin fallos: formato, 65 pruebas, clippy con
-`-D warnings`, bundle release firmado ad hoc y smoke.
+`scripts/check.sh`, all green: format, 65 tests, clippy with `-D warnings`, release
+bundle signed ad hoc and smoke test.
 
-- **Dominio (24):** reglas, cambios de hora, fin de año, ranking, empates, capacidad
-  cero, día mínimo, selección manual, zonas y el ejemplo de 60 min (A/B/D).
-- **Presentación y formularios (16).**
-- **SQLite temporal (25):** migración desde el primer esquema, reapertura, atomicidad con
-  fallo simulado, deshacer, conflictos, archivo dañado, plan tras reinicio, regreso.
-- **Smoke:** ventana real con eventos de teclado y menús, desde un `.app`: captura con
-  tildes, conversión, deshacer, plan, «Me cuesta empezar», completar, reabrir,
-  `kill -9` y persistencia, borrador, guardado que falla, modo oscuro y salida normal.
-- `dist/Ritmo.app` abierto con `open` y perfil temporal: arranca, crea la base de datos y
-  no abre conexiones de red.
+## Not verified (needs a person)
 
-## Sin verificar (requiere una persona)
+The session could not capture the screen nor control other apps. The smoke test runs
+inside the process and does not replace this:
 
-La sesión no tenía permiso para capturar la pantalla ni controlar otras apps. El smoke
-actúa dentro del proceso y no sustituye esto:
-
-- [ ] VoiceOver: campo de captura, listas, tarjeta de Hoy y formularios.
-- [ ] Recorrido solo con teclado, orden del tabulador y foco visible.
-- [ ] Aspecto en pantalla. En las imágenes del smoke la selección de la barra lateral sale
-      negra; parece un efecto de dibujarla fuera de pantalla.
-- [ ] Teclas muertas (´ + a), ratón, doble clic y que los encabezados no se seleccionen.
-- [ ] Ventana pequeña, pantalla completa y texto largo.
-- [ ] Aviso al no poder abrir los datos (Reintentar / Salir) y al no poder guardar el
-      borrador al salir.
-- [ ] macOS 14: es el mínimo declarado, pero solo se ha ejecutado en 27.2.
-
-## Limitaciones conocidas
-
-- «Aplazar» rápido es solo a mañana; otra fecha, desde Editar.
-- El plan de un día nuevo aparece al volver a la app o tras cualquier acción, no justo a
-  medianoche si la ventana sigue activa.
-- El botón «Empezar» de la tarjeta llegará con el modo concentración (M4).
-- Los mensajes de estado no se anuncian a VoiceOver.
-
-## Siguiente: M3
-
-1. Citas: dominio con zona e intervalo, migración 0003, CRUD y conversión de bandeja.
-2. Agenda por día y semana, sin cuadrícula mensual.
-3. Ventanas e intervalos ocupados en `propose`: solapes, medianoche, cambios de hora,
-   tramos fragmentados.
-4. Plazos con hora.
-5. Recorrido de un día completo sin conexión.
+- [ ] VoiceOver: capture field, lists, Today card and forms.
+- [ ] Keyboard-only use, tab order and visible focus.
+- [ ] Look on screen. In the smoke pictures the sidebar selection is black; it seems an
+      effect of drawing it off screen.
+- [ ] Dead keys (´ + a), mouse, double click, and that headings cannot be selected.
+- [ ] Small window, full screen and long texts.
+- [ ] Alerts when the data cannot be opened (Try Again / Quit) and when the draft cannot
+      be saved while quitting.
+- [ ] macOS 14: the declared minimum, but it has only run on 27.2.

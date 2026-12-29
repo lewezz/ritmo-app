@@ -49,8 +49,8 @@ mod tests {
 
     #[test]
     fn captured_text_is_kept_verbatim() {
-        let text = CapturedText::new("  Llamar a Íñigo — ¿mañana?\n").unwrap();
-        assert_eq!(text.as_str(), "  Llamar a Íñigo — ¿mañana?\n");
+        let text = CapturedText::new("  Call Íñigo — tomorrow?\n").unwrap();
+        assert_eq!(text.as_str(), "  Call Íñigo — tomorrow?\n");
     }
 
     #[test]
@@ -61,7 +61,7 @@ mod tests {
 
     #[test]
     fn title_is_trimmed_and_limited_by_characters_not_bytes() {
-        assert_eq!(Title::new("  Pagar  ").unwrap().as_str(), "Pagar");
+        assert_eq!(Title::new("  Pay  ").unwrap().as_str(), "Pay");
         assert!(Title::new(&"ñ".repeat(Title::MAX_CHARS)).is_ok());
         assert_eq!(
             Title::new(&"ñ".repeat(Title::MAX_CHARS + 1)),

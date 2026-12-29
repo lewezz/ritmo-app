@@ -631,18 +631,18 @@ mod tests {
 
     #[test]
     fn open_tasks_are_ordered_by_deadline_then_age() {
-        let done = task("hecha", Some(0), 9).complete(now()).unwrap();
+        let done = task("done", Some(0), 9).complete(now()).unwrap();
         let tasks = vec![
-            task("nueva", None, 1),
-            task("vieja", None, 5),
-            task("mañana", Some(1), 1),
-            task("vencida", Some(-2), 1),
+            task("new", None, 1),
+            task("old", None, 5),
+            task("tomorrow", Some(1), 1),
+            task("overdue", Some(-2), 1),
             done,
         ];
         let screen = screen(&snapshot(tasks, vec![]), Section::Tasks, 0, &Iso);
-        assert_eq!(titles(&screen), ["vencida", "mañana", "vieja", "nueva"]);
-        assert_eq!(screen.rows[0].subtitle, "venció el 2026-12-26");
-        assert_eq!(screen.rows[1].subtitle, "vence mañana");
+        assert_eq!(titles(&screen), ["overdue", "tomorrow", "old", "new"]);
+        assert_eq!(screen.rows[0].subtitle, "was due on 2026-12-26");
+        assert_eq!(screen.rows[1].subtitle, "due tomorrow");
         assert_eq!(screen.rows[2].subtitle, "");
     }
 
@@ -650,48 +650,48 @@ mod tests {
     fn subtitle_joins_the_facts_and_the_first_step() {
         let mut t = task("a", Some(0), 0);
         t.content.estimate = Some(Estimate::from_minutes(10).unwrap());
-        t.content.next_action = Some("Abrir".into());
+        t.content.next_action = Some("Open".into());
         t.content.important = true;
         let snapshot = snapshot(vec![t], vec![]);
         assert_eq!(
             task_row(&snapshot.tasks[0], &snapshot, &Iso).subtitle,
-            "vence hoy · importante · 10 min · Primer paso: Abrir"
+            "due today · important · 10 min · First step: Open"
         );
     }
 
     #[test]
     fn without_a_plan_today_shows_a_proposal_with_its_reasons() {
-        let mut long = task("larga", Some(0), 1);
+        let mut long = task("long", Some(0), 1);
         long.content.estimate = Some(Estimate::from_minutes(300).unwrap());
-        let tasks = vec![task("suelta", None, 1), task("vencida", Some(-1), 1), long];
+        let tasks = vec![task("loose", None, 1), task("overdue", Some(-1), 1), long];
         let screen = screen(&snapshot(tasks, vec![]), Section::Today, 0, &Iso);
         assert_eq!(
             titles(&screen),
             [
                 strings::SUGGESTIONS,
-                "vencida",
-                "suelta",
+                "overdue",
+                "loose",
                 strings::ATTENTION,
-                "larga"
+                "long"
             ]
         );
         assert_eq!(screen.rows[0].id, None);
-        assert_eq!(screen.rows[2].subtitle, "15 min provisionales · cabe hoy");
+        assert_eq!(screen.rows[2].subtitle, "15 min assumed · fits today");
         assert_eq!(
             screen.rows[4].subtitle,
-            "vence hoy · 300 min · no cabe en el tiempo de hoy"
+            "due today · 300 min · does not fit in today’s time"
         );
         let card = screen.card.unwrap();
-        assert_eq!(card.title, "2 tareas · 30 min");
+        assert_eq!(card.title, "2 tasks · 30 min");
         assert_eq!(card.buttons, [CardButton::UsePlan, CardButton::Adjust]);
     }
 
     #[test]
     fn with_a_plan_there_is_one_next_action() {
-        let mut first = task("Pagar", None, 1);
-        first.content.next_action = Some("Abrir la factura".into());
-        let second = task("Escribir", None, 1);
-        let overdue = task("vencida", Some(-1), 1);
+        let mut first = task("Pay", None, 1);
+        first.content.next_action = Some("Open the bill".into());
+        let second = task("Write", None, 1);
+        let overdue = task("overdue", Some(-1), 1);
         let plan = plan(&[first.id, second.id]);
         let id = first.id;
         let snapshot = planned(vec![second, first, overdue], vec![], Some(plan));
@@ -699,7 +699,7 @@ mod tests {
         let card = screen.card.clone().unwrap();
         assert_eq!(
             (card.label, card.title.as_str(), card.text.as_str()),
-            (strings::NEXT_ACTION, "Abrir la factura", "Pagar")
+            (strings::NEXT_ACTION, "Open the bill", "Pay")
         );
         assert!(
             card.buttons
@@ -708,11 +708,11 @@ mod tests {
         assert_eq!(
             titles(&screen),
             [
-                "Tus prioridades (2 de 3)",
-                "Pagar",
-                "Escribir",
+                "Your priorities (2 of 3)",
+                "Pay",
+                "Write",
                 strings::ATTENTION,
-                "vencida"
+                "overdue"
             ]
         );
     }
@@ -741,14 +741,14 @@ mod tests {
 
     #[test]
     fn every_record_is_reachable_from_some_filter() {
-        let open = task("abierta", None, 0);
-        let done = task("hecha", None, 0).complete(now()).unwrap();
-        let archived = task("archivada", None, 0).archive(now()).unwrap();
+        let open = task("open", None, 0);
+        let done = task("done", None, 0).complete(now()).unwrap();
+        let archived = task("archived", None, 0).archive(now()).unwrap();
         let snapshot = snapshot(vec![open, done, archived], vec![]);
         let shown: Vec<_> = (0..Section::Tasks.filters().len())
             .map(|f| titles(&screen(&snapshot, Section::Tasks, f, &Iso)).join(","))
             .collect();
-        assert_eq!(shown, ["abierta", "hecha", "archivada"]);
+        assert_eq!(shown, ["open", "done", "archived"]);
     }
 
     #[test]
@@ -770,14 +770,11 @@ mod tests {
 
     #[test]
     fn long_captures_are_never_truncated_by_the_proposal() {
-        assert_eq!(
-            conversion_proposal(" Pagar "),
-            ("Pagar".into(), String::new())
-        );
-        let two_lines = "Pagar\nla luz";
+        assert_eq!(conversion_proposal(" Pay "), ("Pay".into(), String::new()));
+        let two_lines = "Pay\nthe electricity";
         assert_eq!(
             conversion_proposal(two_lines),
-            ("Pagar".into(), two_lines.into())
+            ("Pay".into(), two_lines.into())
         );
         let long = "ñ".repeat(Title::MAX_CHARS + 1);
         let (title, notes) = conversion_proposal(&long);
@@ -787,8 +784,8 @@ mod tests {
 
     #[test]
     fn typing_during_a_save_is_kept() {
-        assert_eq!(remaining_draft("uno", "uno"), "");
-        assert_eq!(remaining_draft("uno dos", "uno"), " dos");
-        assert_eq!(remaining_draft("otra cosa", "uno"), "otra cosa");
+        assert_eq!(remaining_draft("one", "one"), "");
+        assert_eq!(remaining_draft("one two", "one"), " two");
+        assert_eq!(remaining_draft("another thing", "one"), "another thing");
     }
 }

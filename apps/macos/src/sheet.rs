@@ -270,36 +270,28 @@ impl Obstacle {
 
     fn title(self) -> &'static str {
         match self {
-            Obstacle::DontKnowHow => "No sé cómo empezar",
-            Obstacle::NoTime => "No tengo tiempo",
-            Obstacle::Tired => "Estoy cansado o cansada",
-            Obstacle::Missing => "Me falta algo",
-            Obstacle::Other => "Otra cosa",
+            Obstacle::DontKnowHow => strings::DONT_KNOW_HOW,
+            Obstacle::NoTime => strings::NO_TIME,
+            Obstacle::Tired => strings::TIRED,
+            Obstacle::Missing => strings::MISSING,
+            Obstacle::Other => strings::OTHER,
         }
     }
 
     fn question(self) -> &'static str {
         match self {
-            Obstacle::DontKnowHow | Obstacle::Other => {
-                "¿Cuál sería el primer paso? Cuanto más pequeño y concreto, mejor: «Abrir el documento»."
-            }
-            Obstacle::NoTime => {
-                "¿Qué parte podrías hacer en unos minutos? Será el próximo paso de la tarea."
-            }
-            Obstacle::Tired => {
-                "Puedes dejarla para mañana. No se cambia ninguna fecha límite: si vence antes, seguirás viéndola en Hoy."
-            }
-            Obstacle::Missing => {
-                "¿Qué te falta? La tarea quedará en espera y dejará de sugerirse hasta que lo borres en Editar."
-            }
+            Obstacle::DontKnowHow | Obstacle::Other => strings::ASK_FIRST_STEP,
+            Obstacle::NoTime => strings::ASK_SHORT_STEP,
+            Obstacle::Tired => strings::OFFER_TOMORROW,
+            Obstacle::Missing => strings::ASK_MISSING,
         }
     }
 
     fn save(self) -> &'static str {
         match self {
             Obstacle::Tired => strings::POSTPONE,
-            Obstacle::Missing => "Dejar en espera",
-            _ => "Guardar el paso",
+            Obstacle::Missing => strings::SAVE_WAITING,
+            _ => strings::SAVE_STEP,
         }
     }
 
@@ -413,15 +405,15 @@ mod tests {
     #[test]
     fn zero_is_a_valid_capacity_but_blank_is_not() {
         assert_eq!(parse_capacity(" 0 ").unwrap().minutes(), 0);
-        for text in ["", "mucho", "-1", "1441"] {
+        for text in ["", "plenty", "-1", "1441"] {
             assert!(parse_capacity(text).is_err(), "{text}");
         }
     }
 
     #[test]
     fn each_obstacle_gets_a_different_answer() {
-        let mut draft = TaskDraft::titled(Title::new("Pagar").unwrap());
-        draft.details = "notas".into();
+        let mut draft = TaskDraft::titled(Title::new("Pay").unwrap());
+        draft.details = "notes".into();
         let task = Task::create(TaskId::random(), draft.clone(), chrono::Utc::now());
         let tomorrow = LocalDay {
             date: chrono::NaiveDate::from_ymd_opt(2026, 12, 29).unwrap(),
@@ -435,19 +427,19 @@ mod tests {
         );
         assert!(command(Obstacle::DontKnowHow, " ").is_err());
         let step = TaskDraft {
-            next_action: Some("Abrir".into()),
+            next_action: Some("Open".into()),
             ..draft.clone()
         };
         assert_eq!(
-            command(Obstacle::NoTime, "Abrir"),
+            command(Obstacle::NoTime, "Open"),
             Ok(Command::EditTask(task.id, 1, step))
         );
         let waiting = TaskDraft {
-            waiting_for: Some("el IBAN".into()),
+            waiting_for: Some("the IBAN".into()),
             ..draft
         };
         assert_eq!(
-            command(Obstacle::Missing, "el IBAN"),
+            command(Obstacle::Missing, "the IBAN"),
             Ok(Command::EditTask(task.id, 1, waiting))
         );
     }

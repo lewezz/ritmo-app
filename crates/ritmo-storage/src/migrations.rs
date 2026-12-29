@@ -84,7 +84,7 @@ mod tests {
         apply(&mut db, &MIGRATIONS[..1]).unwrap();
         db.execute_batch(
             "INSERT INTO tasks (id, title, details, state, created_at, updated_at, revision)
-             VALUES ('x', 'Pagar', '', 'open', 1, 1, 1)",
+             VALUES ('x', 'Pay', '', 'open', 1, 1, 1)",
         )
         .unwrap();
         migrate(&mut db).unwrap();
@@ -93,7 +93,7 @@ mod tests {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .unwrap();
-        assert_eq!(row, ("Pagar".into(), false, None));
+        assert_eq!(row, ("Pay".into(), false, None));
     }
 
     #[test]

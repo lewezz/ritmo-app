@@ -324,15 +324,15 @@ mod tests {
 
     #[test]
     fn only_the_title_is_required() {
-        let draft = parse(form(" Pagar ", " ")).unwrap();
-        assert_eq!(draft.title.as_str(), "Pagar");
+        let draft = parse(form(" Pay ", " ")).unwrap();
+        assert_eq!(draft.title.as_str(), "Pay");
         assert_eq!(draft.estimate, None);
         assert!(parse(form(" ", "")).is_err());
     }
 
     #[test]
     fn invalid_minutes_are_reported_instead_of_ignored() {
-        for text in ["diez", "0", "-5", "1441", "10,5"] {
+        for text in ["ten", "0", "-5", "1441", "10,5"] {
             assert!(parse(form("a", text)).is_err(), "{text}");
         }
         assert_eq!(

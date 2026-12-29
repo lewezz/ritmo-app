@@ -138,18 +138,15 @@ mod tests {
 
     fn task() -> Task {
         let draft = TaskDraft {
-            next_action: Some("  Abrir la factura ".into()),
-            ..TaskDraft::titled(Title::new("Pagar factura").unwrap())
+            next_action: Some("  Open the bill ".into()),
+            ..TaskDraft::titled(Title::new("Pay the bill").unwrap())
         };
         Task::create(TaskId::random(), draft, at(0))
     }
 
     #[test]
     fn next_action_is_trimmed_and_blank_means_none() {
-        assert_eq!(
-            task().content.next_action.as_deref(),
-            Some("Abrir la factura")
-        );
+        assert_eq!(task().content.next_action.as_deref(), Some("Open the bill"));
         let blank = TaskDraft {
             next_action: Some("  ".into()),
             ..task().content

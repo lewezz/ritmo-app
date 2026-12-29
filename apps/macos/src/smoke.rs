@@ -22,8 +22,8 @@ use crate::presenter::CardButton;
 use crate::sheet::Sheet;
 use crate::strings;
 
-const TEXT: &str = "Pagar factura de Íñigo — ¿20 €?";
-const DRAFT: &str = "a medio escribir ñ";
+const TEXT: &str = "Pay Íñigo’s bill — €20 for piñatas?";
+const DRAFT: &str = "half written, ñ";
 const STEP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Returns true once the step is satisfied. Steps that only act return true at once.
@@ -289,7 +289,7 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
                 return false;
             };
             e.frame.window.makeFirstResponder(Some(&e.minutes));
-            type_text(&e.frame.window, "diez");
+            type_text(&e.frame.window, "ten");
             // SAFETY: a nil sender is valid for performClick.
             unsafe { e.frame.save.performClick(None) };
             c.sheet().is_some() && c.snapshot().is_some_and(|s| s.tasks.is_empty())
@@ -301,7 +301,7 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
                 return false;
             };
             e.minutes.setStringValue(&NSString::from_str("10"));
-            e.title.setStringValue(&NSString::from_str("Pagar factura"));
+            e.title.setStringValue(&NSString::from_str("Pay the bill"));
             let today = chrono::Utc::now()
                 .with_timezone(&crate::system::timezone())
                 .date_naive();
@@ -325,7 +325,7 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
             let Sheet::Task(e) = &*sheet else {
                 return false;
             };
-            e.title.setStringValue(&NSString::from_str("Pagar factura"));
+            e.title.setStringValue(&NSString::from_str("Pay the bill"));
             key(&e.frame.window, "\r", NSEventModifierFlags::empty())
                 .is_some_and(|event| e.frame.window.performKeyEquivalent(&event))
         }),
@@ -334,14 +334,14 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
         }),
         step("⌘1 shows it in Today", |c| shortcut(c, "1")),
         step("it is suggested, not planned", |c| {
-            row_titles(c) == [strings::SUGGESTIONS, "Pagar factura"] && !has_plan(c)
+            row_titles(c) == [strings::SUGGESTIONS, "Pay the bill"] && !has_plan(c)
         }),
         shoot(&output, "4-today-proposal"),
         step("use the proposed plan", |c| {
             press_card(c, |b| b == CardButton::UsePlan)
         }),
         step("it is the next action", |c| {
-            has_plan(c) && card_text(c) == (strings::NEXT_ACTION.into(), "Pagar factura".into())
+            has_plan(c) && card_text(c) == (strings::NEXT_ACTION.into(), "Pay the bill".into())
         }),
         step("⌘J helps to start", |c| {
             shortcut(c, "j") && c.sheet().is_some()
@@ -353,13 +353,13 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
                 return false;
             };
             s.answer
-                .setStringValue(&NSString::from_str("Abrir la factura"));
+                .setStringValue(&NSString::from_str("Open the bill"));
             // SAFETY: a nil sender is valid for performClick.
             unsafe { s.frame.save.performClick(None) };
             true
         }),
         step("the step is now the next action", |c| {
-            c.sheet().is_none() && card_text(c).1 == "Abrir la factura"
+            c.sheet().is_none() && card_text(c).1 == "Open the bill"
         }),
         // Programmatic selection skips `shouldSelectRow`, so clicking a heading
         // is not covered here.
@@ -395,7 +395,7 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
             let _: bool = unsafe {
                 msg_send![&*ui.filter, sendAction: ui.filter.action(), to: ui.filter.target().as_deref()]
             };
-            row_titles(c) == ["Pagar factura"]
+            row_titles(c) == ["Pay the bill"]
         }),
         step("⌘R reopens it", |c| select_first(c) && shortcut(c, "r")),
         step("open again", |c| task_is(c, |s| s == TaskState::Open)),
@@ -456,14 +456,13 @@ fn read_steps(output: PathBuf) -> Vec<Step> {
             let Sheet::Task(e) = &*sheet else {
                 return false;
             };
-            e.title
-                .setStringValue(&NSString::from_str("Escribir a Ana"));
+            e.title.setStringValue(&NSString::from_str("Write to Ana"));
             // SAFETY: a nil sender is valid for performClick.
             unsafe { e.frame.save.performClick(None) };
             true
         }),
         step("listed", |c| {
-            row_titles(c) == ["Escribir a Ana"] && select_first(c)
+            row_titles(c) == ["Write to Ana"] && select_first(c)
         }),
         shoot(&output, "9-tasks-dark"),
     ]
@@ -481,7 +480,7 @@ fn fail_steps(output: PathBuf) -> Vec<Step> {
             true
         }),
         step("reported as not saved, and the text is kept", |c| {
-            status(c).starts_with("No se ha guardado") && field(c) == TEXT
+            status(c).starts_with(strings::NOT_SAVED) && field(c) == TEXT
         }),
         shoot(&output, "10-failure"),
     ]

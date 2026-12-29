@@ -1,6 +1,6 @@
 # Ritmo — instrucciones del proyecto para Claude Code
 
-Nombre provisional. Aplicación personal de organización para macOS, escrita en Rust, con interfaz AppKit nativa y funcionamiento local. El objetivo es que organizarse requiera menos esfuerzo, decisiones y motivación sostenida; no crear un gestor de tareas más. Español por defecto, código e identificadores en inglés.
+Nombre provisional. Aplicación personal de organización para macOS, escrita en Rust, con interfaz AppKit nativa y funcionamiento local. El objetivo es que organizarse requiera menos esfuerzo, decisiones y motivación sostenida; no crear un gestor de tareas más. Inglés primero (decisión del usuario, 2026-12-29): interfaz, código, identificadores y documentación nueva en inglés; otros idiomas, más adelante.
 
 ## Documentos y orden de trabajo
 

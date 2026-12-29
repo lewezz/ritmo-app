@@ -1,67 +1,67 @@
 # Ritmo
 
-Organizador personal para macOS: captura rápida, bandeja, tareas y un plan diario
-realista. Rust + AppKit nativo, datos en SQLite local, sin red ni cuentas.
+Personal organizer for macOS: quick capture, inbox, tasks and a realistic daily plan.
+Native Rust + AppKit, local SQLite data, no network and no accounts.
 
-Estado y pruebas: [docs/ESTADO.md](docs/ESTADO.md). Especificación:
-[docs/PLAN_DESARROLLO.md](docs/PLAN_DESARROLLO.md). Decisiones: [docs/adr](docs/adr).
+Status and tests: [docs/ESTADO.md](docs/ESTADO.md). Specification (in Spanish):
+[docs/PLAN_DESARROLLO.md](docs/PLAN_DESARROLLO.md). Decisions: [docs/adr](docs/adr).
 
-## Requisitos
+## Requirements
 
-- macOS 14 o posterior en Apple Silicon (probado solo en macOS 27.2).
-- Herramientas de línea de comandos de Xcode (`xcode-select --install`).
-- Rust estable 1.89 o posterior ([rustup.rs](https://rustup.rs)). Si `cargo` no
-  aparece en el terminal: `. "$HOME/.cargo/env"`.
+- macOS 14 or later on Apple Silicon (tested only on macOS 27.2).
+- Xcode command line tools (`xcode-select --install`).
+- Stable Rust 1.89 or later ([rustup.rs](https://rustup.rs)). If the terminal does not
+  find `cargo`: `. "$HOME/.cargo/env"`.
 
-## Uso
+## Usage
 
 ```sh
-scripts/build-app.sh            # genera dist/Ritmo.app (firma ad hoc, uso local)
+scripts/build-app.sh            # creates dist/Ritmo.app (ad hoc signature, local use)
 open dist/Ritmo.app
 
-# Con datos de prueba, sin tocar los reales:
+# With test data, without touching the real one:
 open -n dist/Ritmo.app --args --data-dir /tmp/ritmo-demo
 cargo run -p ritmo-macos -- --data-dir /tmp/ritmo-demo
 ```
 
-Los datos reales están en `~/Library/Application Support/Ritmo/ritmo.sqlite3`.
-No están cifrados por Ritmo.
+The real data is in `~/Library/Application Support/Ritmo/ritmo.sqlite3`. Ritmo does not
+encrypt it.
 
-**Copia de seguridad manual** (consistente aunque la app esté abierta; no copies
-solo el archivo principal):
+**Manual backup** (consistent even while the app is open; do not copy just the main
+file):
 
 ```sh
-sqlite3 ~/Library/Application\ Support/Ritmo/ritmo.sqlite3 ".backup '$HOME/Desktop/ritmo-copia.sqlite3'"
+sqlite3 ~/Library/Application\ Support/Ritmo/ritmo.sqlite3 ".backup '$HOME/Desktop/ritmo-backup.sqlite3'"
 ```
 
-### Atajos
+### Shortcuts
 
-| Atajo | Acción | Atajo | Acción |
+| Shortcut | Action | Shortcut | Action |
 |---|---|---|---|
-| ⌘N | Capturar | ⌘1 / ⌘2 / ⌘3 | Hoy / Bandeja / Tareas |
-| Intro / Esc | Guardar / salir del campo | ⇧⌘N | Nueva tarea |
-| ⌘T | Convertir en tarea | ⌘E | Editar |
-| ⌘D / ⌘R | Hecho / Reabrir | ⌃⌘P | Aplazar a mañana |
-| ⌃⌘T / ⌃⌘D | Añadir a hoy / quitar de hoy | ⌥⌘↑ | Subir prioridad |
-| ⌘J | Me cuesta empezar | ⌘K | Ajustar mi plan |
-| ⌃⌘A / ⌃⌘R | Archivar / Recuperar | ⌘Z | Deshacer |
+| ⌘N | Capture | ⌘1 / ⌘2 / ⌘3 | Today / Inbox / Tasks |
+| Return / Esc | Save / leave the field | ⇧⌘N | New task |
+| ⌘T | Convert to task | ⌘E | Edit |
+| ⌘D / ⌘R | Done / Reopen | ⌃⌘P | Postpone to tomorrow |
+| ⌃⌘T / ⌃⌘D | Add to / remove from Today | ⌥⌘↑ | Move priority up |
+| ⌘J | Hard to start | ⌘K | Adjust my plan |
+| ⌃⌘A / ⌃⌘R | Archive / Restore | ⌘Z | Undo |
 
-## Desarrollo
+## Development
 
 ```sh
-scripts/check.sh   # todo lo siguiente, en paralelo
+scripts/check.sh   # everything below, in parallel
 cargo fmt --all -- --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-scripts/smoke.sh   # maneja la ventana real con un perfil temporal; necesita sesión gráfica
+scripts/smoke.sh   # drives the real window with a temporary profile; needs a graphical session
 ```
 
-| Crate | Contenido |
+| Crate | Contents |
 |---|---|
-| `crates/ritmo-core` | Entidades, reglas y planificador puro |
-| `crates/ritmo-app` | Casos de uso, puertos, deshacer y worker de almacenamiento |
-| `crates/ritmo-storage` | SQLite y migraciones (`migrations/`, solo se añaden) |
-| `apps/macos` | AppKit. `presenter.rs` decide qué se muestra y no usa AppKit |
+| `crates/ritmo-core` | Entities, rules and the pure planner |
+| `crates/ritmo-app` | Use cases, ports, undo and the storage worker |
+| `crates/ritmo-storage` | SQLite and migrations (`migrations/`, append only) |
+| `apps/macos` | AppKit. `presenter.rs` decides what is shown and does not use AppKit; every visible text is in `strings.rs` |
 
-En un sistema que no sea macOS se pueden probar las tres primeras con
+On other systems the first three can be tested with
 `cargo test -p ritmo-core -p ritmo-app -p ritmo-storage`.

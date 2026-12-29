@@ -501,7 +501,7 @@ mod tests {
         let mut tasks = Tasks(vec![]);
         let waiting = tasks.add("waiting", |t| {
             t.due = Some(day(-1));
-            t.waiting_for = Some("la contraseña".into());
+            t.waiting_for = Some("the password".into());
         });
         let postponed = tasks.add("postponed", |t| {
             t.due = Some(day(0));

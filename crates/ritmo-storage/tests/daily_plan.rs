@@ -171,7 +171,7 @@ fn postponing_waiting_and_archiving_leave_today() {
     app.plan_today(capacity(60), PlanMode::Normal).unwrap();
     app.postpone_task(a, day(1)).unwrap();
     let waiting = TaskDraft {
-        waiting_for: Some("el número de cuenta".into()),
+        waiting_for: Some("the account number".into()),
         ..draft("D", 10)
     };
     app.edit_task(d, 1, waiting).unwrap();

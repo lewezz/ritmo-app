@@ -1,252 +1,270 @@
-//! Every text the user can read. Spanish only for now.
+//! Every text the user can read. English only for now; other languages
+//! come later, so no text is written anywhere else.
 
 use ritmo_app::{AppError, RepositoryError, UndoKind};
 use ritmo_core::DomainError;
 
 pub const APP_NAME: &str = "Ritmo";
 
-pub const TODAY: &str = "Hoy";
-pub const INBOX: &str = "Bandeja";
-pub const TASKS: &str = "Tareas";
-pub const SECTIONS_LABEL: &str = "Secciones";
+pub const TODAY: &str = "Today";
+pub const INBOX: &str = "Inbox";
+pub const TASKS: &str = "Tasks";
+pub const SECTIONS_LABEL: &str = "Sections";
 
-pub const CAPTURE_PLACEHOLDER: &str = "¿Qué tienes en mente?";
-pub const CAPTURE_LABEL: &str = "Captura rápida";
-pub const CAPTURE_BUTTON: &str = "Capturar";
+pub const CAPTURE_PLACEHOLDER: &str = "What’s on your mind?";
+pub const CAPTURE_LABEL: &str = "Quick capture";
+pub const CAPTURE_BUTTON: &str = "Capture";
 
-pub const PENDING: &str = "Pendientes";
-pub const OPEN: &str = "Abiertas";
-pub const COMPLETED: &str = "Hechas";
-pub const ARCHIVED: &str = "Archivadas";
-pub const FILTER_LABEL: &str = "Mostrar";
+pub const PENDING: &str = "Pending";
+pub const OPEN: &str = "Open";
+pub const COMPLETED: &str = "Done";
+pub const ARCHIVED: &str = "Archived";
+pub const FILTER_LABEL: &str = "Show";
 
-pub const SUGGESTIONS: &str = "Sugerencias para hoy";
-pub const ATTENTION: &str = "Estas obligaciones necesitan atención";
-pub const PROPOSAL: &str = "Propuesta para hoy";
-pub const RETURNING: &str = "Puedes retomar desde hoy";
-pub const NEXT_ACTION: &str = "Próxima acción";
-pub const PLAN_OF_TODAY: &str = "Plan de hoy";
-pub const NOTHING_FITS: &str = "Ninguna tarea cabe en el tiempo de hoy";
-pub const NOTHING_AVAILABLE: &str = "No hay tareas disponibles hoy";
-pub const NOTHING_AVAILABLE_TEXT: &str = "Las que tienes están aplazadas o en espera.";
+pub const SUGGESTIONS: &str = "Suggestions for today";
+pub const ATTENTION: &str = "These obligations need attention";
+pub const PROPOSAL: &str = "Proposal for today";
+pub const RETURNING: &str = "You can pick up from today";
+pub const NEXT_ACTION: &str = "Next action";
+pub const PLAN_OF_TODAY: &str = "Today’s plan";
+pub const NOTHING_FITS: &str = "No task fits in today’s time";
+pub const NOTHING_AVAILABLE: &str = "No tasks are available today";
+pub const NOTHING_AVAILABLE_TEXT: &str = "The ones you have are postponed or waiting.";
 pub const NOTHING_FITS_TEXT: &str =
-    "Puedes cambiar el tiempo disponible o definir un paso más corto en alguna tarea.";
-pub const NOTHING_LEFT: &str = "No te queda nada elegido para hoy";
-pub const NOTHING_LEFT_TEXT: &str = "Puedes parar aquí o pedir otra propuesta.";
-pub const REST_IS_SAFE: &str = "El resto sigue guardado en Tareas, sin cambios.";
-pub const USE_PLAN: &str = "Usar este plan";
-pub const ADJUST: &str = "Ajustar mi plan…";
-pub const INBOX_CAPTION: &str = "Lo que has capturado y aún no has aclarado.";
-pub const TASKS_CAPTION: &str = "Todas tus tareas.";
+    "You can change the available time or define a shorter step for a task.";
+pub const NOTHING_LEFT: &str = "Nothing left of what you chose for today";
+pub const NOTHING_LEFT_TEXT: &str = "You can stop here or ask for another proposal.";
+pub const REST_IS_SAFE: &str = "Everything else is still in Tasks, unchanged.";
+pub const USE_PLAN: &str = "Use This Plan";
+pub const ADJUST: &str = "Adjust My Plan…";
+pub const INBOX_CAPTION: &str = "What you have captured and not clarified yet.";
+pub const TASKS_CAPTION: &str = "All your tasks.";
 
 pub const EMPTY_TODAY: &str =
-    "No tienes tareas abiertas.\nEscribe arriba lo que tengas en mente y pulsa Intro.";
-pub const EMPTY_INBOX: &str = "La bandeja está vacía.\nLo que captures aparecerá aquí.";
-pub const EMPTY_INBOX_ARCHIVED: &str = "No hay entradas archivadas.";
-pub const EMPTY_TASKS_OPEN: &str = "No tienes tareas abiertas.";
-pub const EMPTY_TASKS_COMPLETED: &str = "Las tareas que marques como hechas aparecerán aquí.";
-pub const EMPTY_TASKS_ARCHIVED: &str = "No hay tareas archivadas.";
-pub const LOADING: &str = "Abriendo tus datos…";
+    "You have no open tasks.\nWrite whatever is on your mind above and press Return.";
+pub const EMPTY_INBOX: &str = "The inbox is empty.\nWhat you capture will appear here.";
+pub const EMPTY_INBOX_ARCHIVED: &str = "There are no archived entries.";
+pub const EMPTY_TASKS_OPEN: &str = "You have no open tasks.";
+pub const EMPTY_TASKS_COMPLETED: &str = "Tasks you mark as done will appear here.";
+pub const EMPTY_TASKS_ARCHIVED: &str = "There are no archived tasks.";
+pub const LOADING: &str = "Opening your data…";
 
-pub const CONVERT: &str = "Convertir en tarea…";
-pub const COMPLETE: &str = "Hecho";
-pub const REOPEN: &str = "Reabrir";
-pub const EDIT: &str = "Editar…";
-pub const ARCHIVE: &str = "Archivar";
-pub const UNARCHIVE: &str = "Recuperar";
-pub const ADD_TODAY: &str = "Añadir a hoy";
-pub const REMOVE_TODAY: &str = "Quitar de hoy";
-pub const MOVE_UP: &str = "Subir";
-pub const POSTPONE: &str = "Aplazar a mañana";
-pub const STUCK: &str = "Me cuesta empezar";
-pub const NEW_TASK: &str = "Nueva tarea…";
+pub const CONVERT: &str = "Convert to Task…";
+pub const COMPLETE: &str = "Done";
+pub const REOPEN: &str = "Reopen";
+pub const EDIT: &str = "Edit…";
+pub const ARCHIVE: &str = "Archive";
+pub const UNARCHIVE: &str = "Restore";
+pub const ADD_TODAY: &str = "Add to Today";
+pub const REMOVE_TODAY: &str = "Remove from Today";
+pub const MOVE_UP: &str = "Move Up";
+pub const POSTPONE: &str = "Postpone to Tomorrow";
+pub const STUCK: &str = "Hard to Start";
+pub const NEW_TASK: &str = "New Task…";
 
-pub const EDITOR_CONVERT: &str = "Convertir en tarea";
-pub const EDITOR_CREATE: &str = "Nueva tarea";
-pub const EDITOR_EDIT: &str = "Editar tarea";
-pub const FIELD_ORIGINAL: &str = "Texto original:";
-pub const FIELD_TITLE: &str = "Tarea:";
-pub const FIELD_TITLE_HINT: &str = "Un verbo y un objeto: «Llamar al dentista»";
-pub const FIELD_NEXT: &str = "Primer paso:";
-pub const FIELD_NEXT_HINT: &str = "Opcional: «Buscar el teléfono»";
-pub const FIELD_MINUTES: &str = "Duración:";
-pub const FIELD_MINUTES_HINT: &str = "Opcional, en minutos";
-pub const FIELD_DUE: &str = "Fecha límite:";
-pub const FIELD_DUE_CHECK: &str = "Vence el";
-pub const FIELD_DETAILS: &str = "Notas:";
-pub const FIELD_IMPORTANT: &str = "Prioridad:";
-pub const FIELD_IMPORTANT_CHECK: &str = "Es importante";
-pub const FIELD_NOT_BEFORE: &str = "Aplazada:";
-pub const FIELD_NOT_BEFORE_CHECK: &str = "No sugerir hasta el";
-pub const FIELD_WAITING: &str = "En espera de:";
-pub const FIELD_WAITING_HINT: &str = "Opcional: «Que Ana me envíe el contrato»";
+pub const EDITOR_CONVERT: &str = "Convert to Task";
+pub const EDITOR_CREATE: &str = "New Task";
+pub const EDITOR_EDIT: &str = "Edit Task";
+pub const FIELD_ORIGINAL: &str = "Original text:";
+pub const FIELD_TITLE: &str = "Task:";
+pub const FIELD_TITLE_HINT: &str = "A verb and an object: “Call the dentist”";
+pub const FIELD_NEXT: &str = "First step:";
+pub const FIELD_NEXT_HINT: &str = "Optional: “Find the phone number”";
+pub const FIELD_MINUTES: &str = "Duration:";
+pub const FIELD_MINUTES_HINT: &str = "Optional, in minutes";
+pub const FIELD_DUE: &str = "Deadline:";
+pub const FIELD_DUE_CHECK: &str = "Due on";
+pub const FIELD_DETAILS: &str = "Notes:";
+pub const FIELD_IMPORTANT: &str = "Priority:";
+pub const FIELD_IMPORTANT_CHECK: &str = "Important";
+pub const FIELD_NOT_BEFORE: &str = "Postponed:";
+pub const FIELD_NOT_BEFORE_CHECK: &str = "Don’t suggest until";
+pub const FIELD_WAITING: &str = "Waiting for:";
+pub const FIELD_WAITING_HINT: &str = "Optional: “Ana to send the contract”";
 
-pub const ADJUST_TITLE: &str = "Ajustar mi plan";
-pub const ADJUST_TEXT: &str = "Se conserva lo que hayas añadido o movido tú y se propone el resto. No cambia ninguna fecha límite.";
-pub const FIELD_CAPACITY: &str = "Tiempo disponible:";
-pub const FIELD_CAPACITY_HINT: &str = "Minutos para tareas hoy";
-pub const FIELD_MINIMAL: &str = "Día mínimo:";
-pub const FIELD_MINIMAL_CHECK: &str = "Solo una prioridad";
-pub const ADJUST_SAVE: &str = "Proponer plan";
-pub const INVALID_CAPACITY: &str = "Escribe el tiempo disponible en minutos; puede ser 0.";
+pub const ADJUST_TITLE: &str = "Adjust My Plan";
+pub const ADJUST_TEXT: &str =
+    "What you added or moved is kept and the rest is proposed again. No deadline changes.";
+pub const FIELD_CAPACITY: &str = "Available time:";
+pub const FIELD_CAPACITY_HINT: &str = "Minutes for tasks today";
+pub const FIELD_MINIMAL: &str = "Minimal day:";
+pub const FIELD_MINIMAL_CHECK: &str = "Just one priority";
+pub const ADJUST_SAVE: &str = "Propose Plan";
+pub const INVALID_CAPACITY: &str = "Write the available time in minutes; it can be 0.";
 
-pub const STUCK_REASON: &str = "¿Qué lo dificulta?";
-pub const STUCK_NEEDS_TEXT: &str = "Escribe algo o pulsa Cancelar.";
+pub const STUCK_REASON: &str = "What makes it hard?";
+pub const STUCK_NEEDS_TEXT: &str = "Write something or press Cancel.";
 
-pub const SAVE: &str = "Guardar";
-pub const CANCEL: &str = "Cancelar";
-pub const INVALID_MINUTES: &str = "La duración debe ser un número de minutos.";
+pub const DONT_KNOW_HOW: &str = "I don’t know how to start";
+pub const NO_TIME: &str = "I don’t have time";
+pub const TIRED: &str = "I’m tired";
+pub const MISSING: &str = "I’m missing something";
+pub const OTHER: &str = "Something else";
+pub const ASK_FIRST_STEP: &str =
+    "What would the first step be? The smaller and more concrete, the better: “Open the document”.";
+pub const ASK_SHORT_STEP: &str =
+    "Which part could you do in a few minutes? It will be the next step of the task.";
+pub const OFFER_TOMORROW: &str = "You can leave it for tomorrow. No deadline changes: if it is due before, you will still see it in Today.";
+pub const ASK_MISSING: &str = "What are you missing? The task will wait and will not be suggested until you clear it in Edit.";
+pub const SAVE_STEP: &str = "Save Step";
+pub const SAVE_WAITING: &str = "Leave Waiting";
 
-pub const SHEET_OPEN: &str = "Guarda o cancela estos cambios antes de salir.";
-pub const SAVING: &str = "Guardando…";
-pub const SAVED: &str = "Guardado.";
-pub const CAPTURED: &str = "Guardado en la bandeja.";
-pub const DRAFT_KEPT: &str = "Borrador guardado.";
-pub const UNDONE: &str = "Acción deshecha.";
+pub const SAVE: &str = "Save";
+pub const CANCEL: &str = "Cancel";
+pub const INVALID_MINUTES: &str = "The duration must be a number of minutes.";
+
+pub const SHEET_OPEN: &str = "Save or cancel these changes before quitting.";
+pub const SAVING: &str = "Saving…";
+pub const SAVED: &str = "Saved.";
+pub const CAPTURED: &str = "Saved to the inbox.";
+pub const DRAFT_KEPT: &str = "Draft saved.";
+pub const UNDONE: &str = "Action undone.";
 pub const WORKER_STOPPED: &str =
-    "No se ha guardado: el almacenamiento no está disponible. Cierra y vuelve a abrir Ritmo.";
+    "Not saved: the storage is not available. Quit and open Ritmo again.";
 
-pub const OPEN_FAILED: &str = "No se han podido abrir tus datos";
-pub const RETRY: &str = "Reintentar";
-pub const QUIT: &str = "Salir";
-pub const DRAFT_LOST_TITLE: &str = "No se ha podido guardar el borrador";
-pub const QUIT_ANYWAY: &str = "Salir sin guardarlo";
-pub const KEEP_OPEN: &str = "Seguir en Ritmo";
+pub const OPEN_FAILED: &str = "Your data could not be opened";
+pub const RETRY: &str = "Try Again";
+pub const QUIT: &str = "Quit";
+pub const DRAFT_LOST_TITLE: &str = "The draft could not be saved";
+pub const QUIT_ANYWAY: &str = "Quit Without Saving";
+pub const KEEP_OPEN: &str = "Stay in Ritmo";
 
-pub const MENU_ABOUT: &str = "Acerca de Ritmo";
-pub const MENU_HIDE: &str = "Ocultar Ritmo";
-pub const MENU_HIDE_OTHERS: &str = "Ocultar otros";
-pub const MENU_SHOW_ALL: &str = "Mostrar todo";
-pub const MENU_QUIT: &str = "Salir de Ritmo";
-pub const MENU_FILE: &str = "Archivo";
-pub const MENU_CAPTURE: &str = "Nueva captura";
-pub const MENU_CLOSE: &str = "Cerrar ventana";
-pub const MENU_EDIT: &str = "Edición";
-pub const MENU_UNDO: &str = "Deshacer";
-pub const MENU_UNDO_TYPING: &str = "Deshacer escritura";
-pub const MENU_REDO: &str = "Rehacer escritura";
-pub const MENU_CUT: &str = "Cortar";
-pub const MENU_COPY: &str = "Copiar";
-pub const MENU_PASTE: &str = "Pegar";
-pub const MENU_SELECT_ALL: &str = "Seleccionar todo";
-pub const MENU_ITEM: &str = "Elemento";
-pub const MENU_VIEW: &str = "Visualización";
-pub const MENU_FULL_SCREEN: &str = "Pantalla completa";
-pub const MENU_WINDOW: &str = "Ventana";
-pub const MENU_MINIMIZE: &str = "Minimizar";
+pub const MENU_ABOUT: &str = "About Ritmo";
+pub const MENU_HIDE: &str = "Hide Ritmo";
+pub const MENU_HIDE_OTHERS: &str = "Hide Others";
+pub const MENU_SHOW_ALL: &str = "Show All";
+pub const MENU_QUIT: &str = "Quit Ritmo";
+pub const MENU_FILE: &str = "File";
+pub const MENU_CAPTURE: &str = "New Capture";
+pub const MENU_CLOSE: &str = "Close Window";
+pub const MENU_EDIT: &str = "Edit";
+pub const MENU_UNDO: &str = "Undo";
+pub const MENU_UNDO_TYPING: &str = "Undo Typing";
+pub const MENU_REDO: &str = "Redo Typing";
+pub const MENU_CUT: &str = "Cut";
+pub const MENU_COPY: &str = "Copy";
+pub const MENU_PASTE: &str = "Paste";
+pub const MENU_SELECT_ALL: &str = "Select All";
+pub const MENU_ITEM: &str = "Item";
+pub const MENU_VIEW: &str = "View";
+pub const MENU_FULL_SCREEN: &str = "Toggle Full Screen";
+pub const MENU_WINDOW: &str = "Window";
+pub const MENU_MINIMIZE: &str = "Minimize";
 
-pub const DUE_TODAY: &str = "vence hoy";
-pub const DUE_TOMORROW: &str = "vence mañana";
+pub const DUE_TODAY: &str = "due today";
+pub const DUE_TOMORROW: &str = "due tomorrow";
 
 pub fn minutes(minutes: u16) -> String {
     format!("{minutes} min")
 }
 
 pub fn due_on(date: &str) -> String {
-    format!("vence el {date}")
+    format!("due on {date}")
 }
 
 pub fn was_due_on(date: &str) -> String {
-    format!("venció el {date}")
+    format!("was due on {date}")
 }
 
 pub fn completed_on(date: &str) -> String {
-    format!("hecha el {date}")
+    format!("done on {date}")
 }
 
 pub fn captured_on(date: &str) -> String {
-    format!("capturado el {date}")
+    format!("captured on {date}")
 }
 
 pub fn first_step(step: &str) -> String {
-    format!("Primer paso: {step}")
+    format!("First step: {step}")
 }
 
 pub fn waiting_for(what: &str) -> String {
-    format!("en espera de: {what}")
+    format!("waiting for: {what}")
 }
 
 pub fn postponed_until(date: &str) -> String {
-    format!("aplazada hasta el {date}")
+    format!("postponed until {date}")
 }
 
-pub const IMPORTANT: &str = "importante";
-pub const FITS_TODAY: &str = "cabe hoy";
-pub const DONE: &str = "hecha";
-pub const IN_PLAN: &str = "en el plan de hoy";
-pub const DOES_NOT_FIT: &str = "no cabe en el tiempo de hoy";
-pub const NOT_SELECTED: &str = "fuera del plan de hoy";
+pub const IMPORTANT: &str = "important";
+pub const FITS_TODAY: &str = "fits today";
+pub const DONE: &str = "done";
+pub const IN_PLAN: &str = "in today’s plan";
+pub const DOES_NOT_FIT: &str = "does not fit in today’s time";
+pub const NOT_SELECTED: &str = "not in today’s plan";
 
 pub fn provisional_minutes(minutes: u16) -> String {
-    format!("{minutes} min provisionales")
+    format!("{minutes} min assumed")
 }
 
 pub fn priorities(count: usize, max: usize) -> String {
-    format!("Tus prioridades ({count} de {max})")
+    format!("Your priorities ({count} of {max})")
 }
 
 pub fn proposal_title(tasks: usize, minutes: u32) -> String {
     match tasks {
-        1 => format!("1 tarea · {minutes} min"),
-        _ => format!("{tasks} tareas · {minutes} min"),
+        1 => format!("1 task · {minutes} min"),
+        _ => format!("{tasks} tasks · {minutes} min"),
     }
 }
 
 pub fn proposal_text(capacity: u16, budget: u16, deferred: usize) -> String {
-    let base = format!("De {capacity} min disponibles se planifican {budget} como máximo.");
+    let base = format!("Up to {budget} of your {capacity} available minutes are planned.");
     match deferred {
         0 => base,
-        1 => format!("{base} 1 tarea no cabe hoy."),
-        n => format!("{base} {n} tareas no caben hoy."),
+        1 => format!("{base} 1 task does not fit today."),
+        n => format!("{base} {n} tasks do not fit today."),
     }
 }
 
 pub fn over_budget(minutes: i32) -> String {
-    format!("Lo elegido supera en {minutes} min el tiempo planificable. Puedes ajustarlo.")
+    format!("What you chose exceeds the plannable time by {minutes} min. You can adjust it.")
 }
 
 pub fn undo(kind: UndoKind) -> String {
     let action = match kind {
-        UndoKind::Capture => "captura",
-        UndoKind::Convert => "conversión en tarea",
-        UndoKind::CreateTask => "nueva tarea",
-        UndoKind::EditTask => "edición",
-        UndoKind::CompleteTask => "«Hecho»",
-        UndoKind::ReopenTask => "«Reabrir»",
-        UndoKind::Archive => "«Archivar»",
-        UndoKind::Unarchive => "«Recuperar»",
-        UndoKind::Postpone => "aplazamiento",
-        UndoKind::ChangePlan => "cambio del plan",
+        UndoKind::Capture => "Capture",
+        UndoKind::Convert => "Convert to Task",
+        UndoKind::CreateTask => "New Task",
+        UndoKind::EditTask => "Edit",
+        UndoKind::CompleteTask => "Done",
+        UndoKind::ReopenTask => "Reopen",
+        UndoKind::Archive => "Archive",
+        UndoKind::Unarchive => "Restore",
+        UndoKind::Postpone => "Postpone",
+        UndoKind::ChangePlan => "Plan Change",
     };
     format!("{MENU_UNDO} {action}")
 }
 
+pub const NOT_SAVED: &str = "Not saved.";
+
 pub fn not_saved(error: &AppError) -> String {
-    format!("No se ha guardado. {}", self::error(error))
+    format!("{NOT_SAVED} {}", self::error(error))
 }
 
 pub fn draft_lost(draft: &str) -> String {
-    format!("Si sales ahora se perderá este texto:\n\n{draft}")
+    format!("If you quit now, this text will be lost:\n\n{draft}")
 }
 
 pub fn error(error: &AppError) -> String {
     match error {
         AppError::Domain(e) => domain_error(e),
-        AppError::NotFound => "Ese elemento ya no existe.".into(),
-        AppError::NothingToUndo => "No hay nada que deshacer.".into(),
+        AppError::NotFound => "That item no longer exists.".into(),
+        AppError::NothingToUndo => "There is nothing to undo.".into(),
         AppError::Repository(e) => match e {
             RepositoryError::Conflict => {
-                "Ese elemento ha cambiado desde entonces y no se ha tocado.".into()
+                "That item has changed since then and was left as it is.".into()
             }
             RepositoryError::NewerSchema { .. } => {
-                "Los datos son de una versión más reciente de Ritmo. Actualiza la aplicación; no se ha modificado nada."
+                "The data comes from a newer version of Ritmo. Update the app; nothing was modified."
                     .into()
             }
             RepositoryError::Corrupt(detail) => format!(
-                "El archivo de datos está dañado o no es de Ritmo. No se ha modificado. ({detail})"
+                "The data file is damaged or does not belong to Ritmo. It was not modified. ({detail})"
             ),
             RepositoryError::Storage(detail) => format!(
-                "Comprueba el espacio en disco y los permisos de la carpeta de datos. ({detail})"
+                "Check the disk space and the permissions of the data folder. ({detail})"
             ),
         },
     }
@@ -254,22 +272,22 @@ pub fn error(error: &AppError) -> String {
 
 pub fn domain_error(error: &DomainError) -> String {
     match error {
-        DomainError::EmptyText => "Escribe algo antes de guardar.".into(),
-        DomainError::EmptyTitle => "La tarea necesita un título.".into(),
+        DomainError::EmptyText => "Write something before saving.".into(),
+        DomainError::EmptyTitle => "A title is needed.".into(),
         DomainError::TitleTooLong { max } => {
-            format!("El título no puede superar los {max} caracteres; usa las notas para el resto.")
+            format!("The title cannot be longer than {max} characters; use the notes for the rest.")
         }
         DomainError::EstimateOutOfRange { max } => {
-            format!("La duración debe estar entre 1 y {max} minutos.")
+            format!("The duration must be between 1 and {max} minutes.")
         }
         DomainError::CapacityOutOfRange { max } => {
-            format!("El tiempo disponible debe estar entre 0 y {max} minutos.")
+            format!("The available time must be between 0 and {max} minutes.")
         }
         DomainError::PlanFull { max } => {
-            format!("Hoy ya tienes {max} prioridades. Quita una para añadir otra.")
+            format!("Today already has {max} priorities. Remove one to add another.")
         }
         DomainError::InvalidTransition => {
-            "Esa acción no es posible en el estado actual del elemento.".into()
+            "That action is not possible in the current state of the item.".into()
         }
     }
 }

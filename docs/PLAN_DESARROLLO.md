@@ -68,7 +68,7 @@ Boceto conceptual de Hoy:
 └──────────────┴─────────────────────────────────────────────────────┘
 ```
 
-No es una cuadrícula rígida: usar Auto Layout y comportamiento de redimensionado. Usar tipografía y colores semánticos del sistema, modo claro/oscuro automático, foco visible, contraste, selección de texto, VoiceOver y navegación por teclado. No basar el estado solo en colores. Idioma español por defecto; cadenas visibles centralizadas, listas para traducción; inglés opcional posterior. Fechas de presentación según locale del sistema.
+No es una cuadrícula rígida: usar Auto Layout y comportamiento de redimensionado. Usar tipografía y colores semánticos del sistema, modo claro/oscuro automático, foco visible, contraste, selección de texto, VoiceOver y navegación por teclado. No basar el estado solo en colores. Idioma inglés por ahora (decisión del 29 de diciembre de 2026; los textos de ejemplo de este plan son orientativos); cadenas visibles centralizadas, listas para traducción; más idiomas después. Fechas de presentación según locale del sistema.
 
 ### Flujos de aceptación UX
 

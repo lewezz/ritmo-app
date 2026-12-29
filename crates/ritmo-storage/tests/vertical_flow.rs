@@ -64,20 +64,20 @@ fn records(snapshot: Snapshot) -> impl PartialEq + std::fmt::Debug {
 #[test]
 fn m1_acceptance_flow_survives_restarts() {
     let profile = Profile::new();
-    let text = "Pagar factura de Íñigo — 20 €";
+    let text = "Pay Íñigo’s bill — €20";
     let item = profile.open().capture(text).unwrap();
 
     let mut app = profile.open();
     assert_eq!(app.snapshot().unwrap().inbox[0].text.as_str(), text);
     let content = TaskDraft {
-        next_action: Some("Abrir la factura".into()),
-        details: "Línea 1\nLínea 2".into(),
+        next_action: Some("Open the bill".into()),
+        details: "Line 1\nLine 2".into(),
         estimate: Some(Estimate::from_minutes(10).unwrap()),
         due: Some(LocalDay {
             date: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
             timezone: chrono_tz::Europe::Madrid,
         }),
-        ..draft("Pagar factura")
+        ..draft("Pay the bill")
     };
     let task = app.convert_to_task(item, content.clone()).unwrap();
     app.complete_task(task).unwrap();
@@ -103,17 +103,17 @@ fn m1_acceptance_flow_survives_restarts() {
 fn undoing_a_conversion_neither_duplicates_nor_loses_text() {
     let profile = Profile::new();
     let mut app = profile.open();
-    let item = app.capture("Pagar factura").unwrap();
-    app.convert_to_task(item, draft("Otro título")).unwrap();
+    let item = app.capture("Pay the bill").unwrap();
+    app.convert_to_task(item, draft("Another title")).unwrap();
     assert_eq!(app.undo().unwrap(), UndoKind::Convert);
 
     let snapshot = app.snapshot().unwrap();
     assert_eq!(snapshot.tasks, vec![]);
     assert_eq!(snapshot.inbox.len(), 1);
-    assert_eq!(snapshot.inbox[0].text.as_str(), "Pagar factura");
+    assert_eq!(snapshot.inbox[0].text.as_str(), "Pay the bill");
     assert_eq!(snapshot.inbox[0].state, InboxState::Pending);
 
-    app.convert_to_task(item, draft("Pagar factura")).unwrap();
+    app.convert_to_task(item, draft("Pay the bill")).unwrap();
     assert_eq!(app.snapshot().unwrap().tasks.len(), 1);
 }
 
@@ -147,7 +147,7 @@ fn the_whole_history_can_be_undone_in_order() {
 fn undoing_a_created_task_archives_it() {
     let profile = Profile::new();
     let mut app = profile.open();
-    let task = app.create_task(draft("Escribir a Ana")).unwrap();
+    let task = app.create_task(draft("Write to Ana")).unwrap();
     app.undo().unwrap();
     assert!(matches!(task_state(&app, task), TaskState::Archived { .. }));
     app.unarchive_task(task).unwrap();
@@ -158,12 +158,12 @@ fn undoing_a_created_task_archives_it() {
 fn undo_never_discards_changes_made_elsewhere() {
     let profile = Profile::new();
     let mut app = profile.open();
-    let item = app.capture("Pagar").unwrap();
-    let task = app.convert_to_task(item, draft("Pagar")).unwrap();
+    let item = app.capture("Pay").unwrap();
+    let task = app.convert_to_task(item, draft("Pay")).unwrap();
     // A second instance of the app edits the task.
     profile
         .open()
-        .edit_task(task, 1, draft("Pagar la luz"))
+        .edit_task(task, 1, draft("Pay the electricity"))
         .unwrap();
 
     assert!(matches!(
@@ -171,7 +171,10 @@ fn undo_never_discards_changes_made_elsewhere() {
         Err(AppError::Repository(RepositoryError::Conflict))
     ));
     let snapshot = app.snapshot().unwrap();
-    assert_eq!(snapshot.tasks[0].content.title.as_str(), "Pagar la luz");
+    assert_eq!(
+        snapshot.tasks[0].content.title.as_str(),
+        "Pay the electricity"
+    );
     // The entry was not half reverted.
     assert_eq!(snapshot.inbox[0].state, InboxState::ConvertedToTask(task));
 }
@@ -212,14 +215,14 @@ fn invalid_operations_change_nothing() {
 fn a_failed_conversion_is_rolled_back_completely() {
     let profile = Profile::new();
     let mut app = profile.open();
-    let item = app.capture("Pagar").unwrap();
+    let item = app.capture("Pay").unwrap();
     // Makes the second statement of the transaction fail.
     profile.sql(
         "CREATE TRIGGER fail BEFORE UPDATE ON inbox_items
          BEGIN SELECT RAISE(ABORT, 'simulated'); END;",
     );
     assert!(matches!(
-        app.convert_to_task(item, draft("Pagar")),
+        app.convert_to_task(item, draft("Pay")),
         Err(AppError::Repository(RepositoryError::Storage(_)))
     ));
     let snapshot = app.snapshot().unwrap();
@@ -229,7 +232,7 @@ fn a_failed_conversion_is_rolled_back_completely() {
     assert_eq!(snapshot.undo, Some(UndoKind::Capture));
 
     profile.sql("DROP TRIGGER fail");
-    app.convert_to_task(item, draft("Pagar")).unwrap();
+    app.convert_to_task(item, draft("Pay")).unwrap();
 }
 
 #[test]
@@ -265,8 +268,8 @@ fn the_capture_draft_persists() {
     let profile = Profile::new();
     let mut app = profile.open();
     assert_eq!(app.capture_draft().unwrap(), "");
-    app.save_capture_draft("a medio escri").unwrap();
-    assert_eq!(profile.open().capture_draft().unwrap(), "a medio escri");
+    app.save_capture_draft("half writ").unwrap();
+    assert_eq!(profile.open().capture_draft().unwrap(), "half writ");
 }
 
 fn spawn(path: &Path) -> (Worker, mpsc::Receiver<Event>) {
@@ -290,7 +293,7 @@ fn the_worker_answers_after_commit_and_drains_its_queue_on_drop() {
         events.recv_timeout(wait),
         Ok(Event::Opened { .. })
     ));
-    worker.send(Command::Capture("uno".into())).unwrap();
+    worker.send(Command::Capture("one".into())).unwrap();
     let Ok(Event::Finished {
         result: Ok(()),
         snapshot: Ok(snapshot),

@@ -1,13 +1,15 @@
 //! Decides what each screen shows. Pure: no AppKit types, so it is unit tested.
 
+use std::collections::HashSet;
+
 use chrono::{Duration, NaiveDate, Weekday};
 use ritmo_app::Snapshot;
 use ritmo_core::{
     CalendarEvent, DailyPlan, Due, EventId, EventKind, FocusSession, FocusState, InboxItem,
     InboxItemId, InboxState, LeftOut, Note, NoteId, PROVISIONAL_MINUTES, PlanItemState, Project,
-    ProjectId, ProjectState, Rank, ReminderInput, ReminderSubject, Routine, RoutineId, RoutineMark,
-    RoutineRecord, Suggestion, Task, TaskId, TaskState, TimeSpan, Timestamp, Title, Weekdays,
-    local_instant, reminders,
+    ProjectId, ProjectState, Query, Rank, ReminderInput, ReminderSubject, Routine, RoutineId,
+    RoutineMark, RoutineRecord, Suggestion, Task, TaskId, TaskState, TimeSpan, Timestamp, Title,
+    Weekdays, local_instant, reminders,
 };
 
 use crate::notifications::Notice;
@@ -23,10 +25,11 @@ pub enum Section {
     Notes,
     Routines,
     Review,
+    Search,
 }
 
 impl Section {
-    pub const ALL: [Section; 8] = [
+    pub const ALL: [Section; 9] = [
         Section::Today,
         Section::Inbox,
         Section::Tasks,
@@ -35,6 +38,7 @@ impl Section {
         Section::Notes,
         Section::Routines,
         Section::Review,
+        Section::Search,
     ];
 
     pub fn title(self) -> &'static str {
@@ -47,6 +51,7 @@ impl Section {
             Section::Notes => strings::NOTES,
             Section::Routines => strings::ROUTINES,
             Section::Review => strings::REVIEW,
+            Section::Search => strings::SEARCH,
         }
     }
 
@@ -61,6 +66,7 @@ impl Section {
             Section::Notes => "note.text",
             Section::Routines => "repeat",
             Section::Review => "checklist.checked",
+            Section::Search => "magnifyingglass",
         }
     }
 
@@ -77,7 +83,7 @@ impl Section {
                 strings::ARCHIVED,
             ],
             Section::Notes => &[strings::ACTIVE, strings::ARCHIVED],
-            Section::Review => &[],
+            Section::Review | Section::Search => &[],
             Section::Routines => &[strings::ACTIVE, strings::PAUSED, strings::ARCHIVED],
         }
     }
@@ -85,7 +91,7 @@ impl Section {
 
 /// What the user is looking at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct View {
+pub struct View<'a> {
     pub section: Section,
     /// Index in [`Section::filters`].
     pub filter: usize,
@@ -95,6 +101,8 @@ pub struct View {
     pub project: Option<ProjectId>,
     /// Why the reminders the user asked for will not arrive.
     pub notice: Option<&'static str>,
+    /// Text of the search field.
+    pub query: &'a str,
 }
 
 /// Dates each filter of the agenda shows at once. Zero if it has no dates.
@@ -106,7 +114,7 @@ pub fn agenda_step(filter: usize) -> i64 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RowId {
     Note(NoteId),
     Project(ProjectId),
@@ -323,7 +331,7 @@ fn local_date(at: Timestamp, snapshot: &Snapshot) -> NaiveDate {
     at.with_timezone(&snapshot.today.timezone).date_naive()
 }
 
-pub fn screen(snapshot: &Snapshot, view: View, dates: &dyn DateText) -> Screen {
+pub fn screen(snapshot: &Snapshot, view: View<'_>, dates: &dyn DateText) -> Screen {
     let View {
         section, filter, ..
     } = view;
@@ -352,7 +360,130 @@ pub fn screen(snapshot: &Snapshot, view: View, dates: &dyn DateText) -> Screen {
         Section::Notes => notes(snapshot, filter == 1, dates),
         Section::Routines => routines(snapshot, view, dates),
         Section::Review => review(snapshot, dates),
+        Section::Search => search(snapshot, view.query, dates),
     }
+}
+
+/// Everything that has the words, whatever its state, with its usual actions.
+fn search(snapshot: &Snapshot, text: &str, dates: &dyn DateText) -> Screen {
+    let screen = |caption, empty, rows| Screen {
+        heading: None,
+        caption,
+        empty,
+        card: None,
+        rows,
+    };
+    let caption = strings::SEARCH_CAPTION.to_owned();
+    let Some(query) = Query::new(text) else {
+        return screen(caption, strings::EMPTY_SEARCH, vec![]);
+    };
+    let found = matching(snapshot, &query);
+    let all_tasks = (0..3).flat_map(|filter| tasks(snapshot, filter, dates).rows);
+    let all_notes = [false, true].into_iter();
+    let all_notes = all_notes.flat_map(|archived| notes(snapshot, archived, dates).rows);
+    let entries = [false, true].into_iter();
+    let entries = entries.flat_map(|archived| inbox(snapshot, archived, dates).rows);
+    let projects = snapshot.projects.iter().map(|p| project_row(p, snapshot));
+    // The latest first: old appointments are rarely what one looks for.
+    let events = snapshot.events.iter().rev().map(|event| Row {
+        actions: if event.archived {
+            &[Action::Unarchive]
+        } else {
+            EVENT_ACTIONS
+        },
+        ..dated_event_row(event, snapshot, dates)
+    });
+    let routines = in_order(snapshot.routines.iter()).map(|routine| Row {
+        subtitle: weekdays_text(routine.content.weekdays),
+        actions: if routine.archived {
+            &[Action::Unarchive]
+        } else {
+            &[Action::Edit, Action::Archive]
+        },
+        ..routine_row(routine)
+    });
+    let keep = |rows: &mut dyn Iterator<Item = Row>| -> Vec<Row> {
+        let rows = rows.filter(|row| row.id.is_some_and(|id| found.contains(&id)));
+        rows.map(|row| {
+            let archived = row.actions.contains(&Action::Unarchive);
+            let archived = archived.then(|| strings::IS_ARCHIVED.to_owned());
+            Row {
+                subtitle: join([archived, Some(row.subtitle)]),
+                ..row
+            }
+        })
+        .collect()
+    };
+    let mut rows = Vec::new();
+    let mut count = 0;
+    for (title, group) in [
+        (strings::TASKS, keep(&mut { all_tasks })),
+        (strings::PROJECTS, keep(&mut { projects })),
+        (strings::NOTES, keep(&mut { all_notes })),
+        (strings::INBOX, keep(&mut { entries })),
+        (strings::AGENDA, keep(&mut { events })),
+        (strings::ROUTINES, keep(&mut { routines })),
+    ] {
+        if !group.is_empty() {
+            count += group.len();
+            rows.push(Row::heading(title));
+            rows.extend(group);
+        }
+    }
+    let caption = if count > 0 {
+        strings::found(count)
+    } else {
+        caption
+    };
+    screen(caption, strings::NOTHING_FOUND, rows)
+}
+
+/// Looks in everything the user wrote about each record.
+fn matching(snapshot: &Snapshot, query: &Query) -> HashSet<RowId> {
+    let mut found = HashSet::new();
+    let mut look = |id, texts: &[Option<&str>]| {
+        if query.matches(texts.iter().flatten().copied()) {
+            found.insert(id);
+        }
+    };
+    for task in &snapshot.tasks {
+        let content = &task.content;
+        let texts = [
+            Some(content.title.as_str()),
+            Some(content.details.as_str()),
+            content.next_action.as_deref(),
+            content.waiting_for.as_deref(),
+        ];
+        look(RowId::Task(task.id), &texts);
+    }
+    for project in &snapshot.projects {
+        let content = &project.content;
+        let texts = [Some(content.title.as_str()), content.outcome.as_deref()];
+        look(RowId::Project(project.id), &texts);
+    }
+    for note in &snapshot.notes {
+        let content = &note.content;
+        let title = content.title.as_ref().map(Title::as_str);
+        look(RowId::Note(note.id), &[title, Some(content.body.as_str())]);
+    }
+    for item in &snapshot.inbox {
+        look(RowId::Item(item.id), &[Some(item.text.as_str())]);
+    }
+    for event in &snapshot.events {
+        let content = &event.content;
+        let texts = [content.title.as_str(), content.details.as_str()];
+        look(RowId::Event(event.id), &texts.map(Some));
+    }
+    for routine in &snapshot.routines {
+        let content = &routine.content;
+        let texts = [
+            Some(content.cue.as_str()),
+            Some(content.action.as_str()),
+            content.minimum.as_deref(),
+        ];
+        look(RowId::Routine(routine.id), &texts);
+    }
+    found
 }
 
 fn is_focusing(snapshot: &Snapshot) -> bool {
@@ -383,14 +514,7 @@ fn review(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
     let events = TimeSpan::new(snapshot.now, week)
         .into_iter()
         .flat_map(|week| active_events(snapshot, week))
-        .map(|event| {
-            let row = event_row(event, snapshot, dates);
-            let day = dates.day(local_date(event.content.span.start(), snapshot));
-            Row {
-                subtitle: join([Some(day), Some(row.subtitle)]),
-                ..row
-            }
-        });
+        .map(|event| dated_event_row(event, snapshot, dates));
     let stuck = snapshot.projects.iter().filter(|project| {
         project.is_active() && project.next_task(&snapshot.tasks, today.date).is_none()
     });
@@ -440,7 +564,7 @@ fn review(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
     }
 }
 
-fn routines(snapshot: &Snapshot, view: View, dates: &dyn DateText) -> Screen {
+fn routines(snapshot: &Snapshot, view: View<'_>, dates: &dyn DateText) -> Screen {
     let (empty, actions): (_, &[Action]) = match view.filter {
         0 => (strings::EMPTY_ROUTINES, &[Action::Edit, Action::Archive]),
         1 => (
@@ -748,7 +872,7 @@ pub fn block_proposal(snapshot: &Snapshot, id: TaskId) -> (u16, Option<TimeSpan>
     )
 }
 
-fn agenda(snapshot: &Snapshot, view: View, dates: &dyn DateText) -> Screen {
+fn agenda(snapshot: &Snapshot, view: View<'_>, dates: &dyn DateText) -> Screen {
     let first = view.day.unwrap_or(snapshot.today.date);
     let days = agenda_step(view.filter);
     if days == 0 {
@@ -822,6 +946,16 @@ fn event_row(event: &CalendarEvent, snapshot: &Snapshot, dates: &dyn DateText) -
             reminder_before(event, snapshot),
         ]),
         actions: EVENT_ACTIONS,
+    }
+}
+
+/// For lists that do not say the day in a heading.
+fn dated_event_row(event: &CalendarEvent, snapshot: &Snapshot, dates: &dyn DateText) -> Row {
+    let row = event_row(event, snapshot, dates);
+    let day = dates.day(local_date(event.content.span.start(), snapshot));
+    Row {
+        subtitle: join([Some(day), Some(row.subtitle)]),
+        ..row
     }
 }
 
@@ -1421,6 +1555,7 @@ mod tests {
             day: None,
             project: None,
             notice: None,
+            query: "",
         };
         screen(snapshot, view, &Iso)
     }
@@ -1606,6 +1741,51 @@ mod tests {
     }
 
     #[test]
+    fn search_finds_every_kind_in_any_state() {
+        let mut noted = task("Call", None, 1);
+        noted.content.details = "Ask Íñigo about the KEYS".into();
+        let done = task("Keys copied", None, 1).complete(now()).unwrap();
+        let gone = task("Old keys", None, 1).archive(now()).unwrap();
+        let tasks = vec![noted, done, gone, task("Other", None, 1)];
+        let entry = CapturedText::new("keys?").unwrap();
+        let entry = InboxItem::capture(InboxItemId::random(), entry, now());
+        let mut snapshot = snapshot(tasks, vec![entry]);
+        snapshot.events = vec![event("Get the keys", 12.0, 13.0, EventKind::Fixed)];
+        let find = |query| {
+            let view = View {
+                section: Section::Search,
+                filter: 0,
+                day: None,
+                project: None,
+                notice: None,
+                query,
+            };
+            screen(&snapshot, view, &Iso)
+        };
+        let keys = find("keys");
+        assert_eq!(
+            titles(&keys),
+            [
+                strings::TASKS,
+                "Call",
+                "Keys copied",
+                "Old keys",
+                strings::INBOX,
+                "keys?",
+                strings::AGENDA,
+                "Get the keys"
+            ]
+        );
+        assert_eq!(keys.caption, "5 results");
+        // It can be recovered from here.
+        assert_eq!(keys.rows[3].actions, [Action::Unarchive]);
+        assert!(keys.rows[3].subtitle.starts_with(strings::IS_ARCHIVED));
+        assert_eq!(titles(&find("inigo keys")), [strings::TASKS, "Call"]);
+        assert_eq!(find("nothing").empty, strings::NOTHING_FOUND);
+        assert_eq!(find(" ").empty, strings::EMPTY_SEARCH);
+    }
+
+    #[test]
     fn an_empty_today_has_no_card() {
         let screen = show(&snapshot(vec![], vec![]), Section::Today, 0);
         assert!(screen.card.is_none() && screen.rows.is_empty());
@@ -1709,6 +1889,7 @@ mod tests {
             day: NaiveDate::from_ymd_opt(2026, 12, 29),
             project: None,
             notice: None,
+            query: "",
         };
         let empty = screen(&snapshot, tomorrow, &Iso);
         assert!(empty.rows.is_empty() && empty.empty == strings::EMPTY_DAY);
@@ -1756,6 +1937,7 @@ mod tests {
             day: None,
             project: Some(id),
             notice: None,
+            query: "",
         };
         let open = screen(&snapshot, view, &Iso);
         assert_eq!(open.heading.as_deref(), Some("House"));
@@ -1840,6 +2022,7 @@ mod tests {
                 day: None,
                 project: None,
                 notice: Some(strings::REMINDERS_DENIED),
+                query: "",
             };
             let screen = screen(&snapshot, view, &Iso);
             assert_eq!(screen.caption, strings::REMINDERS_DENIED);

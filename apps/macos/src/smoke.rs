@@ -690,6 +690,17 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
         step("the review is noted", |c| {
             c.snapshot().is_some_and(|s| s.last_review.is_some())
         }),
+        step("⌘F searches without accents", |c| {
+            let opened = shortcut(c, "f");
+            let Some(ui) = c.ui() else { return false };
+            ui.search.setStringValue(&NSString::from_str("INIGO"));
+            // SAFETY: the control sends its own action to its own target.
+            let _: bool = unsafe {
+                msg_send![&*ui.search, sendAction: ui.search.action(), to: ui.search.target().as_deref()]
+            };
+            opened && row_titles(c) == [strings::AGENDA, "Call Íñigo"]
+        }),
+        shoot(&output, "17-search"),
         step("focus on something without a task", |c| {
             c.send(Command::StartFocus(None, None))
         }),
@@ -868,6 +879,6 @@ fn fail_steps(output: PathBuf) -> Vec<Step> {
         step("reported as not saved, and the text is kept", |c| {
             status(c).starts_with(strings::NOT_SAVED) && field(c) == TEXT
         }),
-        shoot(&output, "17-failure"),
+        shoot(&output, "18-failure"),
     ]
 }

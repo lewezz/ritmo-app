@@ -46,7 +46,7 @@ Settings. There are no reminders with `--data-dir` nor with `cargo run`.
 
 | Shortcut | Action | Shortcut | Action |
 |---|---|---|---|
-| ⌘N | Capture | ⌘1 … ⌘8 | Sections, in the order of the sidebar |
+| ⌘N | Capture | ⌘1 … ⌘9 | Sections, in the order of the sidebar |
 | Return / Esc | Save / leave the field | ⇧⌘N | New task |
 | ⌘T / ⇧⌘T / ⌃⇧⌘T | Make task / appointment / note | ⌥⌘N / ⌃⌘N | New appointment / note |
 | ⌘E / ⌘O | Edit / show project | ⌘B | Reserve time for a task |
@@ -54,6 +54,7 @@ Settings. There are no reminders with `--data-dir` nor with `cargo run`.
 | ⌘D / ⌃⌘S / ⌘R | Done / skip routine / reopen | ⌃⌘P | Postpone to tomorrow |
 | ⌃⌘T / ⌃⌘D | Add to / remove from Today | ⌥⌘↑ | Move priority up |
 | ⌘L / ⌥⌘L | Start / start with a timer | | |
+| ⌘F | Search everything | | |
 | ⌘J | Hard to start | ⌘K | Adjust my plan |
 | ⌃⌘A / ⌃⌘R | Archive / Restore | ⌘Z | Undo |
 

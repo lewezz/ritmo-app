@@ -137,7 +137,6 @@ pub trait Repository:
     fn last_use(&self) -> Result<Option<NaiveDate>>;
     fn set_last_use(&mut self, date: NaiveDate) -> Result<()>;
 
-    /// Text typed in the capture field and not yet submitted.
     /// The focus session that is not finished. There is one at most.
     fn open_session(&self) -> Result<Option<FocusSession>>;
     fn insert_session(&mut self, session: &FocusSession) -> Result<()>;
@@ -146,6 +145,7 @@ pub trait Repository:
     fn last_review(&self) -> Result<Option<NaiveDate>>;
     fn set_last_review(&mut self, date: NaiveDate) -> Result<()>;
 
+    /// Text typed in the capture field and not yet submitted.
     fn capture_draft(&self) -> Result<String>;
     fn set_capture_draft(&mut self, text: &str) -> Result<()>;
 }

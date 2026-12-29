@@ -97,6 +97,8 @@ pub fn install(app: &NSApplication, target: &AnyObject, mtm: MainThreadMarker) {
     b.item(&menu, strings::MENU_PASTE, sel!(paste:), "v", None);
     let select_all = sel!(selectAll:);
     b.item(&menu, strings::MENU_SELECT_ALL, select_all, "a", None);
+    b.separator(&menu);
+    b.item(&menu, strings::MENU_FIND, sel!(find:), "f", own);
 
     let menu = b.menu(strings::MENU_ITEM);
     for (tag, action) in Action::ALL.into_iter().enumerate() {

@@ -6,7 +6,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, Message, sel};
 use objc2_app_kit::{
     NSAccessibility, NSBackingStoreType, NSButton, NSColor, NSFont, NSFontWeightSemibold, NSImage,
     NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSLayoutConstraintOrientation,
-    NSLineBreakMode, NSScrollView, NSSegmentSwitchTracking, NSSegmentedControl,
+    NSLineBreakMode, NSScrollView, NSSearchField, NSSegmentSwitchTracking, NSSegmentedControl,
     NSSplitViewController, NSSplitViewItem, NSStackView, NSStackViewDistribution, NSTableCellView,
     NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle,
     NSTextAlignment, NSTextField, NSTextFieldDelegate, NSUserInterfaceLayoutOrientation, NSView,
@@ -39,6 +39,7 @@ pub struct MainWindow {
     pub caption: Retained<NSTextField>,
     pub card: CardView,
     pub filter: Retained<NSSegmentedControl>,
+    pub search: Retained<NSSearchField>,
     /// Previous, today and next dates of the agenda.
     pub agenda: [Retained<NSButton>; 3],
     /// Leaves the project that is open.
@@ -163,6 +164,16 @@ impl MainWindow {
             )
         };
         filter.setAccessibilityLabel(Some(&NSString::from_str(strings::FILTER_LABEL)));
+        let search = NSSearchField::new(mtm);
+        let placeholder = NSString::from_str(strings::SEARCH_PLACEHOLDER);
+        search.setPlaceholderString(Some(&placeholder));
+        search.setAccessibilityLabel(Some(&NSString::from_str(strings::SEARCH)));
+        search.setSendsSearchStringImmediately(true);
+        // SAFETY: the target implements `searchChanged:` and outlives the field.
+        unsafe {
+            search.setTarget(Some(object));
+            search.setAction(Some(sel!(searchChanged:)));
+        }
         let create = button(strings::NEW_TASK, sel!(newItem:));
         let back = button(strings::ALL_PROJECTS, sel!(closeProject:));
         let agenda = [
@@ -181,7 +192,16 @@ impl MainWindow {
         let [previous, now, next] = &agenda;
         let filter_row = stack(
             HORIZONTAL,
-            &[&back, &filter, previous, now, next, &spacer(mtm), &create],
+            &[
+                &back,
+                &filter,
+                &search,
+                previous,
+                now,
+                next,
+                &spacer(mtm),
+                &create,
+            ],
             mtm,
         );
 
@@ -272,6 +292,7 @@ impl MainWindow {
             full_width(&card.view),
             full_width(&filter_row),
             full_width(&list_area),
+            search.widthAnchor().constraintEqualToConstant(320.0),
             full_width(&status_row),
             list_area
                 .heightAnchor()
@@ -344,6 +365,7 @@ impl MainWindow {
             caption,
             card,
             filter,
+            search,
             agenda,
             back,
             create,

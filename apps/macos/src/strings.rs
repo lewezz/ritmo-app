@@ -14,6 +14,7 @@ pub const PROJECTS: &str = "Projects";
 pub const NOTES: &str = "Notes";
 pub const ROUTINES: &str = "Routines";
 pub const REVIEW: &str = "Review";
+pub const SEARCH: &str = "Search";
 pub const SECTIONS_LABEL: &str = "Sections";
 
 pub const CAPTURE_PLACEHOLDER: &str = "What’s on your mind?";
@@ -63,6 +64,12 @@ pub const ALL_PROJECTS: &str = "‹ All Projects";
 pub const PROJECT_NOTES: &str = "Notes";
 pub const PROJECT_OPEN: &str = "Open tasks";
 pub const PROJECT_DONE: &str = "Done";
+pub const SEARCH_PLACEHOLDER: &str = "Tasks, notes, projects, appointments…";
+pub const SEARCH_CAPTION: &str = "Also finds what is done or archived. Accents do not matter.";
+pub const EMPTY_SEARCH: &str = "Write one or more words.";
+pub const NOTHING_FOUND: &str = "Nothing has all those words.";
+pub const IS_ARCHIVED: &str = "archived";
+pub const MENU_FIND: &str = "Find…";
 pub const REVIEW_CAPTION: &str = "Optional and short: look at what helps and leave the rest.";
 pub const EMPTY_REVIEW: &str = "There is nothing to review.";
 pub const REVIEW_INBOX: &str = "Still in the inbox";
@@ -381,6 +388,13 @@ pub fn routine_week(done: usize, skipped: usize) -> String {
         (done, 0) => format!("done {done} in the last 7 days"),
         (0, skipped) => format!("skipped {skipped} in the last 7 days"),
         _ => format!("done {done} and skipped {skipped} in the last 7 days"),
+    }
+}
+
+pub fn found(count: usize) -> String {
+    match count {
+        1 => "1 result".to_owned(),
+        n => format!("{n} results"),
     }
 }
 

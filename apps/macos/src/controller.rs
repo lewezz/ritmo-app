@@ -343,6 +343,20 @@ define_class!(
             }
         }
 
+        #[unsafe(method(find:))]
+        fn find(&self, _sender: Option<&AnyObject>) {
+            self.select_section(Section::Search);
+            if let Some(ui) = self.ui() {
+                ui.window.makeKeyAndOrderFront(None);
+                ui.window.makeFirstResponder(Some(&ui.search));
+            }
+        }
+
+        #[unsafe(method(searchChanged:))]
+        fn search_changed(&self, _sender: Option<&AnyObject>) {
+            self.render();
+        }
+
         #[unsafe(method(closeProject:))]
         fn close_project(&self, _sender: Option<&AnyObject>) {
             self.ivars().project.set(None);
@@ -1074,7 +1088,7 @@ impl Controller {
                 return;
             }
             Section::Routines => Sheet::Routine(RoutineEditor::new(None, self, mtm)),
-            Section::Today | Section::Inbox | Section::Tasks => {
+            Section::Today | Section::Inbox | Section::Tasks | Section::Search => {
                 Sheet::Task(Editor::create(project, projects, self, mtm))
             }
         });
@@ -1175,6 +1189,7 @@ impl Controller {
         let selected = self.selected();
         let previous_row = ui.list.selectedRow();
 
+        let query = ui.search.stringValue().to_string();
         let screen = self.snapshot().map(|snapshot| {
             let view = View {
                 section,
@@ -1182,6 +1197,7 @@ impl Controller {
                 day: self.ivars().agenda_day.get(),
                 project: self.ivars().project.get(),
                 notice: self.reminder_notice(),
+                query: &query,
             };
             Rc::new(presenter::screen(&snapshot, view, &SystemDates::new()))
         });
@@ -1195,6 +1211,7 @@ impl Controller {
         let inside = self.ivars().project.get().is_some();
         ui.back.setHidden(!inside);
         ui.filter.setHidden(filters.is_empty() || inside);
+        ui.search.setHidden(section != Section::Search);
         ui.filter.setSegmentCount(filters.len() as NSInteger);
         for (index, text) in filters.iter().enumerate() {
             ui.filter

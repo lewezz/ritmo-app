@@ -274,6 +274,18 @@ pub const WORKER_STOPPED: &str =
     "Not saved: the storage is not available. Quit and open Ritmo again.";
 
 pub const OPEN_FAILED: &str = "Your data could not be opened";
+pub const MENU_EXPORT: &str = "Export as JSON…";
+pub const MENU_BACKUP: &str = "Back Up…";
+pub const MENU_RESTORE: &str = "Restore Backup…";
+pub const EXPORTED: &str = "Exported. The file contains everything you wrote and is not encrypted.";
+pub const BACKED_UP: &str = "Backup saved. It contains everything you wrote and is not encrypted.";
+pub const RESTORED: &str = "Backup restored. The previous data was kept in the Backups folder.";
+pub const NOT_COPIED: &str = "No file was written.";
+pub const NOT_RESTORED: &str = "Nothing was replaced.";
+pub const RESTORE_TITLE: &str = "Replace all your data with this backup?";
+pub const RESTORE_TEXT: &str = "Everything in Ritmo now will be replaced; nothing is merged. A copy of the current data will be kept first, in the Backups folder next to it.";
+pub const RESTORE: &str = "Restore";
+pub const CANCEL_RESTORE: &str = "Cancel";
 pub const RETRY: &str = "Try Again";
 pub const QUIT: &str = "Quit";
 pub const DRAFT_LOST_TITLE: &str = "The draft could not be saved";
@@ -523,6 +535,14 @@ pub fn undo(kind: UndoKind) -> String {
 
 pub const NOT_SAVED: &str = "Not saved.";
 
+pub fn not_copied(error: &AppError) -> String {
+    format!("{NOT_COPIED} {}", self::error(error))
+}
+
+pub fn not_restored(error: &AppError) -> String {
+    format!("{NOT_RESTORED} {}", self::error(error))
+}
+
 pub fn not_saved(error: &AppError) -> String {
     format!("{NOT_SAVED} {}", self::error(error))
 }
@@ -547,8 +567,11 @@ pub fn error(error: &AppError) -> String {
             RepositoryError::Corrupt(detail) => format!(
                 "The data file is damaged or does not belong to Ritmo. It was not modified. ({detail})"
             ),
+            RepositoryError::OwnFile => {
+                "That is the file Ritmo is using. Choose another one.".into()
+            }
             RepositoryError::Storage(detail) => format!(
-                "Check the disk space and the permissions of the data folder. ({detail})"
+                "Check the disk space and the permissions of the folder. ({detail})"
             ),
         },
     }

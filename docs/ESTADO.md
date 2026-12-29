@@ -9,7 +9,7 @@ Updated: 2026-12-29
 | M2 — planner and Today | Implemented; criteria verified by automatic tests |
 | M3 — agenda and 0.1 | Implemented; criteria verified by automatic tests |
 | M4 — complete organisation | Implemented; criteria verified by automatic tests and, for reminders, on this Mac |
-| M5 — reliability and privacy | **In progress**: search done; export, backup and restore, measurements pending |
+| M5 — reliability and privacy | **In progress**: search, export, backup, restore and measurements done; manual checks and the release pending |
 
 Not labelled 0.1: M0 still needs its manual check, and nobody has tested the app by hand.
 
@@ -21,7 +21,7 @@ by `rusqlite` and `uuid`), not tested.
 
 ## Verified
 
-`scripts/check.sh`, all green: format, 123 tests, clippy with `-D warnings`, release
+`scripts/check.sh`, all green: format, 131 tests, clippy with `-D warnings`, release
 bundle signed ad hoc and smoke test.
 
 - **Domain (51):** search without case nor accents, rules, next step of a project, projects on hold, weekdays, active time of a
@@ -29,7 +29,8 @@ bundle signed ad hoc and smoke test.
   appointments, midnight, clock changes (also at midnight), tasks that only fit in pieces, blocks that
   are not counted twice, and deadlines with a time.
 - **Presentation and forms (32).**
-- **Temporary SQLite (40):** migration from the first and third schemas, links between
+- **Temporary SQLite (48):** backup and restore round trip, nine kinds of invalid backup
+  that change nothing, a damaged database, an export with every column, 1,000 records, migration from the first and third schemas, links between
   projects, tasks and notes, inbox to note and back, routines without backlog, sessions
   that are interrupted and never complete a task, reopening, atomicity with a simulated
   failure, undo, conflicts, damaged file, conversion to appointment and back,
@@ -37,13 +38,18 @@ bundle signed ad hoc and smoke test.
 - **Smoke:** real window with key events and menus, from an `.app`: capture, conversion,
   plan, work hours, time block, appointments with an overlap, moving through dates,
   a project with a note, a routine, focus sessions (also killed and quit), the review, search,
+  export, backup and restore,
   `kill -9` and persistence, draft, failing storage, dark mode and normal quit.
 - **Reminders on this Mac** (smoke, provisional permission): seven pending for a daily
   routine, still seven with the new time after editing, and a task reminder delivered once
   while the app was closed.
 - Two smoke steps need the keyboard (Return in a form, ⌘Z while typing). If someone is using
-  another app they are reported as skipped. They passed in the first delivery of M4 and were
-  **skipped in the last run**.
+  another app they are reported as skipped. In the last run **none was skipped**.
+- **Times** (`scripts/measure.sh`, optimised build, 1,000 tasks, entries, notes and
+  appointments; three runs on this Mac): launch to window with data 358–377 ms, drawing
+  Inbox, Tasks or Today 30–38 ms, search 18 ms, capture to confirmation 131–132 ms
+  (measured in steps of 30 ms). They are not first launches after starting the Mac.
+- **Licenses** of the dependencies: MIT, Apache-2.0, Zlib and Unicode-3.0.
 - **Offline:** the whole smoke flow also passes with the network denied by `sandbox-exec`,
   and the release app opens no sockets.
 - **Upgrade:** the release app upgrades a hand-made database of M3 (schema 3) to schema 6
@@ -61,7 +67,9 @@ inside the process and does not replace this:
 - [ ] The permission alert of macOS, refusing it, and opening Ritmo from a notification.
 - [ ] Dead keys (´ + a), mouse, double click, and that headings cannot be selected.
 - [ ] Small window, full screen and long texts.
-- [ ] Alerts when the data cannot be opened (Try Again / Quit) and when the draft cannot
+- [ ] The panels of File › Export, Back Up and Restore, and the confirmation of the latter.
+      The smoke test sends their commands without opening them.
+- [ ] Alerts when the data cannot be opened (Try Again / Restore Backup / Quit) and when the draft cannot
       be saved while quitting.
 - [ ] macOS 14: the declared minimum, but it has only run on 27.2.
 - [ ] Date pickers with the keyboard, and the end moving along with the start.
@@ -82,11 +90,11 @@ inside the process and does not replace this:
 - A project has no order of its own for its tasks, and notes have no formatting.
 - Search does not look at the original text of entries already made a task, appointment or
   note, only at the result.
+- Backups are made by hand, and the export cannot be imported.
 - Status messages are not announced to VoiceOver.
 - Interface only in English.
 
 ## Next: rest of M5
 
-1. Versioned JSON export, and backup and restore that are proven to work.
-2. Measured start-up, capture and lists of 1,000 items.
-3. The manual checks above: they need a person and block labelling 0.1 and 0.2.
+1. The manual checks above: they need a person and block labelling 0.1 and 0.2.
+2. Release: build it twice and compare, and check the architectures and macOS 14.

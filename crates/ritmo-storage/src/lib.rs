@@ -1,18 +1,19 @@
 //! SQLite implementation of the storage port.
 #![forbid(unsafe_code)]
 
+mod backup;
 mod migrations;
 mod records;
 mod rows;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::NaiveDate;
 use ritmo_app::{AnyRecord, PlanChange, Repository, RepositoryError};
 use ritmo_core::{
     Capacity, DailyPlan, Estimate, FocusId, FocusSession, FocusState, InboxItem, InboxItemId,
-    Revision, RoutineId, RoutineMark, RoutineRecord, Task, TaskId, WorkHours,
+    Revision, RoutineId, RoutineMark, RoutineRecord, Task, TaskId, Timestamp, WorkHours,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -36,16 +37,17 @@ pub(crate) fn storage_error(error: rusqlite::Error) -> RepositoryError {
 /// Single connection to the local database. Meant to be owned by one thread.
 pub struct SqliteRepository {
     connection: Connection,
+    path: PathBuf,
 }
 
 impl SqliteRepository {
     /// Opens the database, creating it or migrating it if needed.
     /// The parent directory must exist.
     pub fn open(path: &Path) -> Result<Self> {
-        Self::prepare(Connection::open(path).map_err(storage_error)?)
+        Self::prepare(Connection::open(path).map_err(storage_error)?, path)
     }
 
-    fn prepare(mut connection: Connection) -> Result<Self> {
+    fn prepare(mut connection: Connection, path: &Path) -> Result<Self> {
         connection
             .busy_timeout(BUSY_TIMEOUT)
             .map_err(storage_error)?;
@@ -58,7 +60,10 @@ impl SqliteRepository {
                  PRAGMA synchronous = FULL;",
             )
             .map_err(storage_error)?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            path: path.to_owned(),
+        })
     }
 
     fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -270,6 +275,18 @@ fn read_session(row: &rusqlite::Row<'_>) -> Result<FocusSession> {
 }
 
 impl Repository for SqliteRepository {
+    fn export(&self, path: &Path, now: Timestamp) -> Result<()> {
+        self.write_export(path, now)
+    }
+
+    fn backup(&self, path: &Path) -> Result<()> {
+        self.write_backup(path)
+    }
+
+    fn restore(&mut self, source: &Path, now: Timestamp) -> Result<()> {
+        self.restore_from(source, now)
+    }
+
     fn inbox_items(&self) -> Result<Vec<InboxItem>> {
         let mut statement = self
             .connection

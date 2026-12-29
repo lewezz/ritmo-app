@@ -50,6 +50,7 @@ pub fn start(phase: &str, output: PathBuf) {
         "remind" => remind_steps(),
         "delivered" => delivered_steps(),
         "clean" => vec![clean()],
+        "measure" => measure_steps(),
         other => {
             eprintln!("SMOKE unknown phase {other}");
             std::process::exit(2);
@@ -701,6 +702,28 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
             opened && row_titles(c) == [strings::AGENDA, "Call Íñigo"]
         }),
         shoot(&output, "17-search"),
+        step("export and back up", {
+            let output = output.clone();
+            move |c| {
+                c.send(Command::Export(output.join("export.json")))
+                    && c.send(Command::Backup(output.join("backup.sqlite3")))
+            }
+        }),
+        step("both are confirmed", |c| status(c) == strings::BACKED_UP),
+        step("capture something after the backup", |c| {
+            c.send(Command::Capture("After the backup".into()))
+        }),
+        step("it is saved", |c| has_entry(c, "After the backup")),
+        step("restore", {
+            let output = output.clone();
+            move |c| c.send(Command::Restore(output.join("backup.sqlite3")))
+        }),
+        step("the backup is back in the window", |c| {
+            status(c) == strings::RESTORED
+                && !has_entry(c, "After the backup")
+                && c.snapshot().is_some_and(|s| !s.tasks.is_empty())
+        }),
+        shoot(&output, "18-restored"),
         step("focus on something without a task", |c| {
             c.send(Command::StartFocus(None, None))
         }),
@@ -734,6 +757,74 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
             println!("SMOKE READY");
             std::thread::sleep(Duration::from_secs(20));
             false
+        }),
+    ]
+}
+
+fn has_entry(c: &Controller, text: &str) -> bool {
+    c.snapshot()
+        .is_some_and(|s| s.inbox.iter().any(|item| item.text.as_str() == text))
+}
+
+/// Times with the data `scripts/measure.sh` prepares. Steps run every 30 ms,
+/// so what waits for the storage is rounded up to that.
+fn measure_steps() -> Vec<Step> {
+    let captured = std::rc::Rc::new(std::cell::Cell::new(Instant::now()));
+    let sent = captured.clone();
+    let draw = |name: &'static str, key: &'static str| {
+        step(name, move |c| {
+            let start = Instant::now();
+            let opened = shortcut(c, key);
+            if let Some(ui) = c.ui() {
+                ui.window.displayIfNeeded();
+            }
+            println!("TIME {name}: {} ms", start.elapsed().as_millis());
+            opened
+        })
+    };
+    vec![
+        step("launch to usable window with data", |c| {
+            if c.snapshot().is_none() {
+                return false;
+            }
+            let started = std::env::var("RITMO_STARTED_MS").ok();
+            if let Some(started) = started.and_then(|text| text.parse::<i64>().ok()) {
+                let elapsed = Utc::now().timestamp_millis() - started;
+                println!("TIME launch: {elapsed} ms");
+            }
+            true
+        }),
+        draw("draw Inbox", "2"),
+        draw("draw Tasks", "3"),
+        draw("draw Today", "1"),
+        step("search", |c| {
+            shortcut(c, "f");
+            let Some(ui) = c.ui() else { return false };
+            ui.search.setStringValue(&NSString::from_str("task"));
+            let start = Instant::now();
+            // SAFETY: the control sends its own action to its own target.
+            let _: bool = unsafe {
+                msg_send![&*ui.search, sendAction: ui.search.action(), to: ui.search.target().as_deref()]
+            };
+            ui.window.displayIfNeeded();
+            println!("TIME search: {} ms", start.elapsed().as_millis());
+            row_titles(c).len() > 1000
+        }),
+        step("capture", move |c| {
+            let Some(ui) = c.ui() else { return false };
+            ui.capture.setStringValue(&NSString::from_str("Measured"));
+            sent.set(Instant::now());
+            // SAFETY: a nil sender is valid for performClick.
+            unsafe { ui.capture_button.performClick(None) };
+            true
+        }),
+        step("capture is confirmed", move |c| {
+            let done = status(c) == strings::CAPTURED;
+            if done {
+                let elapsed = captured.get().elapsed().as_millis();
+                println!("TIME capture to confirmation: {elapsed} ms");
+            }
+            done
         }),
     ]
 }
@@ -879,6 +970,6 @@ fn fail_steps(output: PathBuf) -> Vec<Step> {
         step("reported as not saved, and the text is kept", |c| {
             status(c).starts_with(strings::NOT_SAVED) && field(c) == TEXT
         }),
-        shoot(&output, "18-failure"),
+        shoot(&output, "19-failure"),
     ]
 }

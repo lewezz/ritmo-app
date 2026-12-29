@@ -13,6 +13,9 @@ pub enum RepositoryError {
     /// Stored data does not respect the domain rules, or it is not a Ritmo database.
     #[error("invalid stored data: {0}")]
     Corrupt(String),
+    /// The file chosen for a copy is the open database.
+    #[error("that file is the database in use")]
+    OwnFile,
     #[error("storage failure: {0}")]
     Storage(#[source] Box<dyn std::error::Error + Send + Sync>),
 }

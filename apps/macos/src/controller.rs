@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use block2::RcBlock;
-use chrono::{Duration, NaiveDate, NaiveTime};
+use chrono::{Duration, NaiveDate, NaiveTime, Utc};
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication,
-    NSApplicationDelegate, NSApplicationTerminateReply, NSColor, NSControl,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle,
+    NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSColor, NSControl,
     NSControlTextEditingDelegate, NSMenuItem, NSMenuItemValidation, NSModalResponse, NSTableColumn,
     NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSText, NSTextField,
     NSTextFieldDelegate, NSTextView, NSView, NSWorkspace,
@@ -105,7 +105,7 @@ define_class!(
             self.render();
             ui.window.makeKeyAndOrderFront(None);
             app.activate();
-            self.open_storage();
+            self.open_storage(None);
             schedule_tick();
         }
 
@@ -441,6 +441,41 @@ define_class!(
             self.send_visibly(Command::StartFocus(None, None));
         }
 
+        #[unsafe(method(exportData:))]
+        fn export_data(&self, _sender: Option<&AnyObject>) {
+            if let Some(path) = system::ask_destination(&copy_name("json"), self.mtm()) {
+                self.send_visibly(Command::Export(path));
+            }
+        }
+
+        #[unsafe(method(backUp:))]
+        fn back_up(&self, _sender: Option<&AnyObject>) {
+            if let Some(path) = system::ask_destination(&copy_name("sqlite3"), self.mtm()) {
+                self.send_visibly(Command::Backup(path));
+            }
+        }
+
+        #[unsafe(method(restoreBackup:))]
+        fn restore_backup(&self, _sender: Option<&AnyObject>) {
+            let Some(path) = system::ask_file(self.mtm()) else {
+                return;
+            };
+            // The first button is the one Return presses: it must be harmless.
+            let buttons = [strings::CANCEL_RESTORE, strings::RESTORE];
+            let answer = self.alert(strings::RESTORE_TITLE, strings::RESTORE_TEXT, &buttons);
+            if answer == NSAlertSecondButtonReturn {
+                self.save_draft();
+                self.ivars().project.set(None);
+                self.send_visibly(Command::Restore(path));
+            }
+        }
+
+        #[unsafe(method(replaceDamaged:))]
+        fn replace_damaged(&self, _sender: Option<&AnyObject>) {
+            // Without a file it fails again, and offers the same options.
+            self.open_storage(system::ask_file(self.mtm()));
+        }
+
         #[unsafe(method(adjustPlan:))]
         fn adjust_plan(&self, _sender: Option<&AnyObject>) {
             self.adjust();
@@ -548,7 +583,8 @@ impl Controller {
 
     // MARK: storage
 
-    fn open_storage(&self) {
+    /// With a backup, it takes the place of a database that cannot be opened.
+    fn open_storage(&self, backup: Option<PathBuf>) {
         let data_dir = self.ivars().data_dir.clone();
         let open = move || {
             let storage = |e: std::io::Error| RepositoryError::Storage(Box::new(e));
@@ -557,7 +593,11 @@ impl Controller {
                 None => system::default_data_dir().map_err(storage)?,
             };
             create_private_dir(&dir).map_err(storage)?;
-            Ok(SqliteRepository::open(&dir.join(DATABASE))?)
+            let database = dir.join(DATABASE);
+            Ok(match backup {
+                Some(backup) => SqliteRepository::open_restoring(&database, &backup, Utc::now())?,
+                None => SqliteRepository::open(&database)?,
+            })
         };
         let notify = |event| {
             DispatchQueue::main().exec_async(move || {
@@ -686,6 +726,18 @@ impl Controller {
             Command::FinishReview if result.is_ok() => {
                 self.set_status(strings::REVIEW_SAVED, false);
             }
+            Command::Export(_) => match result {
+                Ok(()) => self.set_status(strings::EXPORTED, false),
+                Err(error) => self.set_status(&strings::not_copied(&error), true),
+            },
+            Command::Backup(_) => match result {
+                Ok(()) => self.set_status(strings::BACKED_UP, false),
+                Err(error) => self.set_status(&strings::not_copied(&error), true),
+            },
+            Command::Restore(_) => match result {
+                Ok(()) => self.set_status(strings::RESTORED, false),
+                Err(error) => self.set_status(&strings::not_restored(&error), true),
+            },
             Command::Undo => match result {
                 Ok(()) => self.set_status(strings::UNDONE, false),
                 Err(error) => self.set_status(&strings::error(&error), true),
@@ -762,14 +814,26 @@ impl Controller {
     }
 
     fn open_failed(&self, error: &AppError) {
-        let answer = self.alert(
-            strings::OPEN_FAILED,
-            &strings::error(error),
-            strings::RETRY,
-            strings::QUIT,
-        );
+        let damaged = matches!(error, AppError::Repository(RepositoryError::Corrupt(_)));
+        let mut buttons = vec![strings::RETRY, strings::QUIT];
+        if damaged {
+            buttons.insert(1, strings::MENU_RESTORE);
+        }
+        let answer = self.alert(strings::OPEN_FAILED, &strings::error(error), &buttons);
         if answer == NSAlertFirstButtonReturn {
-            self.open_storage();
+            self.open_storage(None);
+        } else if damaged && answer == NSAlertSecondButtonReturn {
+            // From the event loop: this runs in a block of the main queue, which
+            // is blocked meanwhile, and the panel may need it.
+            // SAFETY: `replaceDamaged:` takes one nullable object argument.
+            let () = unsafe {
+                msg_send![
+                    self,
+                    performSelector: sel!(replaceDamaged:),
+                    withObject: None::<&AnyObject>,
+                    afterDelay: 0.0f64
+                ]
+            };
         } else {
             NSApplication::sharedApplication(self.mtm()).terminate(None);
         }
@@ -846,8 +910,7 @@ impl Controller {
                             strings::error(&error),
                             strings::draft_lost(&text)
                         ),
-                        strings::KEEP_OPEN,
-                        strings::QUIT_ANYWAY,
+                        &[strings::KEEP_OPEN, strings::QUIT_ANYWAY],
                     ) != NSAlertFirstButtonReturn;
                 app.replyToApplicationShouldTerminate(quit);
             }
@@ -1342,13 +1405,14 @@ impl Controller {
         ui.status.setTextColor(Some(&color));
     }
 
-    fn alert(&self, title: &str, text: &str, first: &str, second: &str) -> NSModalResponse {
+    fn alert(&self, title: &str, text: &str, buttons: &[&str]) -> NSModalResponse {
         let alert = NSAlert::new(self.mtm());
         alert.setAlertStyle(NSAlertStyle::Warning);
         alert.setMessageText(&NSString::from_str(title));
         alert.setInformativeText(&NSString::from_str(text));
-        alert.addButtonWithTitle(&NSString::from_str(first));
-        alert.addButtonWithTitle(&NSString::from_str(second));
+        for button in buttons {
+            alert.addButtonWithTitle(&NSString::from_str(button));
+        }
         alert.runModal()
     }
 }
@@ -1366,6 +1430,12 @@ fn next_half_hour(now: Timestamp) -> Timestamp {
     const HALF_HOUR: i64 = 30 * 60;
     let past = now.timestamp().rem_euclid(HALF_HOUR);
     Timestamp::from_timestamp(now.timestamp() - past + HALF_HOUR, 0).unwrap_or(now)
+}
+
+/// Proposed name of a copy, with the date.
+fn copy_name(extension: &str) -> String {
+    let today = Utc::now().with_timezone(&system::timezone()).date_naive();
+    format!("Ritmo {today}.{extension}")
 }
 
 fn schedule_tick() {

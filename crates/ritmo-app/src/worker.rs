@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
@@ -61,6 +62,9 @@ pub enum Command {
     RemoveFromToday(TaskId),
     MoveUpToday(TaskId),
     Undo,
+    Export(PathBuf),
+    Backup(PathBuf),
+    Restore(PathBuf),
 }
 
 #[derive(Debug)]
@@ -200,5 +204,8 @@ fn run<R: Repository, C: Clock>(ritmo: &mut Ritmo<R, C>, command: Command) -> Re
         Command::RemoveFromToday(id) => ritmo.remove_from_today(id),
         Command::MoveUpToday(id) => ritmo.move_up_today(id),
         Command::Undo => ritmo.undo().map(drop),
+        Command::Export(path) => ritmo.export(&path),
+        Command::Backup(path) => ritmo.backup(&path),
+        Command::Restore(path) => ritmo.restore(&path),
     }
 }

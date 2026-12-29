@@ -55,6 +55,11 @@ fn apply(connection: &mut Connection, migrations: &[&str]) -> Result<(), Reposit
     tx.commit().map_err(storage_error)
 }
 
+/// False also for an empty file.
+pub(crate) fn is_ritmo(connection: &Connection) -> Result<bool, RepositoryError> {
+    Ok(pragma(connection, "application_id")? == APPLICATION_ID)
+}
+
 fn pragma(connection: &Connection, name: &str) -> Result<i64, RepositoryError> {
     connection
         .pragma_query_value(None, name, |row| row.get(0))

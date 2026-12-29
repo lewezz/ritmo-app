@@ -2,12 +2,15 @@
 
 use std::path::PathBuf;
 
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSSavePanel};
+
 use chrono::{NaiveDate, NaiveTime};
 use chrono_tz::Tz;
 use objc2::rc::Retained;
 use objc2_foundation::{
     NSDate, NSDateFormatter, NSDateFormatterStyle, NSFileManager, NSSearchPathDirectory,
-    NSSearchPathDomainMask, NSTimeZone,
+    NSSearchPathDomainMask, NSString, NSTimeZone,
 };
 use ritmo_core::{Timestamp, local_instant};
 
@@ -27,6 +30,29 @@ pub fn default_data_dir() -> std::io::Result<PathBuf> {
         .path()
         .ok_or_else(|| std::io::Error::other("Application Support has no path"))?;
     Ok(PathBuf::from(path.to_string()).join("Ritmo"))
+}
+
+/// Where to write a file. The panel asks before replacing one.
+pub fn ask_destination(name: &str, mtm: MainThreadMarker) -> Option<PathBuf> {
+    let panel = NSSavePanel::savePanel(mtm);
+    panel.setNameFieldStringValue(&NSString::from_str(name));
+    chosen(&panel)
+}
+
+pub fn ask_file(mtm: MainThreadMarker) -> Option<PathBuf> {
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseFiles(true);
+    panel.setCanChooseDirectories(false);
+    panel.setAllowsMultipleSelection(false);
+    chosen(&panel)
+}
+
+fn chosen(panel: &NSSavePanel) -> Option<PathBuf> {
+    if panel.runModal() != NSModalResponseOK {
+        return None;
+    }
+    let path = panel.URL()?.path()?;
+    Some(PathBuf::from(path.to_string()))
 }
 
 pub fn timezone() -> Tz {

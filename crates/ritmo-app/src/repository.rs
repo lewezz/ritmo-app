@@ -1,8 +1,10 @@
+use std::path::Path;
+
 use chrono::NaiveDate;
 use ritmo_core::{
     CalendarEvent, Capacity, DailyPlan, EventDraft, EventId, FocusSession, InboxItem, InboxItemId,
     Note, NoteDraft, NoteId, Project, ProjectDraft, ProjectId, Record, Revision, Routine,
-    RoutineDraft, RoutineId, RoutineMark, RoutineRecord, Task, TaskId, WorkHours,
+    RoutineDraft, RoutineId, RoutineMark, RoutineRecord, Task, TaskId, Timestamp, WorkHours,
 };
 
 use crate::RepositoryError;
@@ -70,6 +72,14 @@ pub trait Repository:
     + Records<ProjectId, ProjectDraft>
     + Records<RoutineId, RoutineDraft>
 {
+    /// Writes everything in a documented format other programs can read.
+    fn export(&self, path: &Path, now: Timestamp) -> Result<()>;
+    /// Writes a copy that can be restored.
+    fn backup(&self, path: &Path) -> Result<()>;
+    /// Replaces everything with a backup, after checking it and keeping a copy
+    /// of the current data.
+    fn restore(&mut self, source: &Path, now: Timestamp) -> Result<()>;
+
     /// What was said about routines since `from`, that date included.
     fn routine_records(&self, from: NaiveDate) -> Result<Vec<RoutineRecord>>;
 

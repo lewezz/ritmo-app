@@ -201,8 +201,8 @@ Aceptación: una rutina omitida no penaliza ni crea atraso; una nota y proyecto 
 
 ### M5 — fiabilidad, privacidad y distribución local
 
-- [ ] Búsqueda en tareas, notas y entradas; archivo recuperable; exportación JSON versionada y backup/restauración comprobados; mensajes de error accionables.
-- [ ] Tests de migración, corrupción/error simulado, restauración inválida, caracteres españoles, fecha/zona, listas de 1.000 elementos y tiempo de arranque/captura medidos.
+- [x] Búsqueda en tareas, notas y entradas; archivo recuperable; exportación JSON versionada y backup/restauración comprobados; mensajes de error accionables.
+- [x] Tests de migración, corrupción/error simulado, restauración inválida, caracteres españoles, fecha/zona, listas de 1.000 elementos y tiempo de arranque/captura medidos.
 - [ ] Prueba con teclado, VoiceOver, modo oscuro, tamaños de ventana y permisos denegados. Revisar operaciones UI lentas, logs y dependencias/licencias.
 - [ ] Release reproducible y bundle `.app`. Firma local ad hoc si procede; firma Developer ID/notarización y distribución pública solo si se solicitan y hay credenciales. No desactivar Gatekeeper. Comprobar soporte real de arquitecturas y sistema mínimo.
 

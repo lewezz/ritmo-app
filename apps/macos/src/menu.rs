@@ -86,6 +86,10 @@ pub fn install(app: &NSApplication, target: &AnyObject, mtm: MainThreadMarker) {
     b.item(&menu, strings::NEW_PROJECT, sel!(newProject:), "", own);
     b.item(&menu, strings::NEW_ROUTINE, sel!(newRoutine:), "", own);
     b.separator(&menu);
+    b.item(&menu, strings::MENU_EXPORT, sel!(exportData:), "", own);
+    b.item(&menu, strings::MENU_BACKUP, sel!(backUp:), "", own);
+    b.item(&menu, strings::MENU_RESTORE, sel!(restoreBackup:), "", own);
+    b.separator(&menu);
     b.item(&menu, strings::MENU_CLOSE, sel!(performClose:), "w", None);
 
     let menu = b.menu(strings::MENU_EDIT);

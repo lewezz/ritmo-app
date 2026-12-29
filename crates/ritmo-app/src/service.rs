@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use chrono::{Duration, NaiveDate};
 use chrono_tz::Tz;
 use ritmo_core::{
@@ -609,6 +611,24 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
             self.undo.pop();
         }
         result.map(|()| kind)
+    }
+
+    pub fn export(&self, path: &Path) -> Result<(), AppError> {
+        Ok(self.repository.export(path, self.clock.now())?)
+    }
+
+    pub fn backup(&self, path: &Path) -> Result<(), AppError> {
+        Ok(self.repository.backup(path)?)
+    }
+
+    /// Replaces everything with a backup. The text being written stays, and
+    /// what was done before can no longer be undone: it was on other data.
+    pub fn restore(&mut self, source: &Path) -> Result<(), AppError> {
+        let draft = self.repository.capture_draft()?;
+        self.repository.restore(source, self.clock.now())?;
+        self.undo.clear();
+        self.repository.set_capture_draft(&draft)?;
+        self.recover()
     }
 
     pub fn capture_draft(&self) -> Result<String, AppError> {

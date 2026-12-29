@@ -20,4 +20,4 @@ and answers after the commit with the whole state.
 - The inbox has one nullable foreign key per kind of target instead of
   `target_type/target_id`.
 - The capture draft is saved when leaving the field, quitting or switching apps.
-- `serde` is not used yet; it will arrive with the export (M5).
+- `serde` is not used: SQLite writes the JSON of the export (ADR-008).

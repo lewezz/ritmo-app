@@ -29,8 +29,14 @@ cargo run -p ritmo-macos -- --data-dir /tmp/ritmo-demo
 The real data is in `~/Library/Application Support/Ritmo/ritmo.sqlite3`. Ritmo does not
 encrypt it.
 
-**Manual backup** (consistent even while the app is open; do not copy just the main
-file):
+### Backups
+
+- **File › Back Up…** writes one file with everything.
+- **File › Restore Backup…** replaces all the data with one, after checking it. The data it
+  replaces is kept in the `Backups` folder, next to the database.
+- **File › Export as JSON…** is for other programs; Ritmo cannot import it.
+
+These files are not encrypted. The same backup from the terminal, also while the app is open:
 
 ```sh
 sqlite3 ~/Library/Application\ Support/Ritmo/ritmo.sqlite3 ".backup '$HOME/Desktop/ritmo-backup.sqlite3'"
@@ -65,6 +71,7 @@ scripts/check.sh   # everything below, in parallel
 cargo fmt --all -- --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
+scripts/measure.sh # times with 1,000 records of each kind; needs a graphical session
 scripts/smoke.sh   # drives the real window with a temporary profile; needs a graphical session
 ```
 

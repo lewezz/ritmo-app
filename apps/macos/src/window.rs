@@ -6,11 +6,11 @@ use objc2::{MainThreadMarker, MainThreadOnly, Message, sel};
 use objc2_app_kit::{
     NSAccessibility, NSBackingStoreType, NSButton, NSColor, NSFont, NSFontWeightSemibold, NSImage,
     NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSLayoutConstraintOrientation,
-    NSLineBreakMode, NSScrollView, NSSearchField, NSSegmentSwitchTracking, NSSegmentedControl,
-    NSSplitViewController, NSSplitViewItem, NSStackView, NSStackViewDistribution, NSTableCellView,
-    NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle,
-    NSTextAlignment, NSTextField, NSTextFieldDelegate, NSUserInterfaceLayoutOrientation, NSView,
-    NSViewController, NSWindow, NSWindowStyleMask,
+    NSLineBreakMode, NSMenu, NSMenuDelegate, NSScrollView, NSSearchField, NSSegmentSwitchTracking,
+    NSSegmentedControl, NSSplitViewController, NSSplitViewItem, NSStackView,
+    NSStackViewDistribution, NSTableCellView, NSTableColumn, NSTableView, NSTableViewDataSource,
+    NSTableViewDelegate, NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate,
+    NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSArray, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString, ns_string};
 
@@ -113,6 +113,7 @@ impl MainWindow {
     where
         T: NSTableViewDataSource
             + NSTableViewDelegate
+            + NSMenuDelegate
             + NSTextFieldDelegate
             + AsRef<AnyObject>
             + Message,
@@ -351,6 +352,9 @@ impl MainWindow {
                 table.setDataSource(Some(ProtocolObject::from_ref(target)));
                 table.setDelegate(Some(ProtocolObject::from_ref(target)));
             }
+            let menu = NSMenu::new(mtm);
+            menu.setDelegate(Some(ProtocolObject::from_ref(target)));
+            list.setMenu(Some(&menu));
             list.setTarget(Some(object));
             list.setDoubleAction(Some(sel!(openRow:)));
             capture.setDelegate(Some(ProtocolObject::from_ref(target)));

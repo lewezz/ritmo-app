@@ -76,6 +76,8 @@ pub trait Repository:
     fn export(&self, path: &Path, now: Timestamp) -> Result<()>;
     /// Writes a copy that can be restored.
     fn backup(&self, path: &Path) -> Result<()>;
+    /// Makes the automatic backup of a date, unless it already exists.
+    fn backup_of_day(&self, date: NaiveDate) -> Result<()>;
     /// Replaces everything with a backup, after checking it and keeping a copy
     /// of the current data.
     fn restore(&mut self, source: &Path, now: Timestamp) -> Result<()>;

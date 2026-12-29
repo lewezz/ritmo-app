@@ -1,6 +1,6 @@
 //! Small services provided by the system: folders, time zone, date formats, arguments.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{NaiveDate, NaiveTime};
 use chrono_tz::Tz;
@@ -14,7 +14,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSDate, NSDateFormatter, NSDateFormatterStyle, NSDictionary, NSFileManager, NSNumber,
-    NSSearchPathDirectory, NSSearchPathDomainMask, NSString, NSTimeZone,
+    NSSearchPathDirectory, NSSearchPathDomainMask, NSString, NSTimeZone, NSURL,
 };
 use ritmo_core::{Timestamp, local_instant};
 
@@ -67,11 +67,15 @@ pub fn ask_destination(name: &str, mtm: MainThreadMarker) -> Option<PathBuf> {
     chosen(&panel)
 }
 
-pub fn ask_file(mtm: MainThreadMarker) -> Option<PathBuf> {
+pub fn ask_file(folder: Option<&Path>, mtm: MainThreadMarker) -> Option<PathBuf> {
     let panel = NSOpenPanel::openPanel(mtm);
     panel.setCanChooseFiles(true);
     panel.setCanChooseDirectories(false);
     panel.setAllowsMultipleSelection(false);
+    if let Some(folder) = folder.filter(|folder| folder.is_dir()) {
+        let folder = NSString::from_str(&folder.to_string_lossy());
+        panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&folder)));
+    }
     chosen(&panel)
 }
 

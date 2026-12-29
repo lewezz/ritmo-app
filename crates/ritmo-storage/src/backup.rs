@@ -19,7 +19,8 @@ use uuid::Uuid;
 use crate::migrations::is_ritmo;
 use crate::{Result, SqliteRepository, storage_error};
 
-/// Folder, next to the database, for what a restore replaces. Nothing in it
+/// Folder, next to the database, for the automatic backups and for what a
+/// restore replaces. Nothing in it
 /// is ever removed by the app.
 const FOLDER: &str = "Backups";
 
@@ -223,6 +224,16 @@ impl SqliteRepository {
         check(&copy)?;
         drop(copy);
         temporary.put_in_place(path)
+    }
+
+    pub(crate) fn write_backup_of_day(&self, date: NaiveDate) -> Result<()> {
+        let folder = folder_of(&self.path).join(FOLDER);
+        let path = folder.join(format!("automatic-{date}.sqlite3"));
+        if path.try_exists().map_err(io_error)? {
+            return Ok(());
+        }
+        fs::create_dir_all(&folder).map_err(io_error)?;
+        self.write_backup(&path)
     }
 
     pub(crate) fn restore_from(&mut self, source: &Path, now: Timestamp) -> Result<()> {

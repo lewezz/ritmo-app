@@ -16,6 +16,11 @@ and the copy takes its place with a rename. Any failure before that changes noth
 is refused if another program has the database open. The capture draft stays and the undo
 history is emptied. The app never deletes anything in `Backups`.
 
+**One automatic backup a day**, made on opening or when the date changes, by the storage
+thread and once the window can be used. It has the state from before the first changes of that
+date. If it fails it is said once and nothing else stops. All are kept: deleting data without
+being asked is against the rules of the project, so the user decides.
+
 **A damaged database** can be replaced from the alert shown when it cannot be opened. Its
 files are first copied as they are to `Backups`.
 

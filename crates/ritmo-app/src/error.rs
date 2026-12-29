@@ -30,4 +30,7 @@ pub enum AppError {
     NotFound,
     #[error("there is nothing to undo")]
     NothingToUndo,
+    /// Nothing else is wrong: the data itself is safe.
+    #[error("the backup of the day could not be made: {0}")]
+    DailyBackup(#[source] RepositoryError),
 }

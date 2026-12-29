@@ -1,22 +1,22 @@
 //! Sheets of notes, projects and routines, and the menu to choose a project.
 
-use chrono::{NaiveTime, Weekday};
+use chrono::{Duration, NaiveTime, Weekday};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSAccessibility, NSButton, NSColor, NSControlStateValueOn, NSDatePicker, NSPopUpButton,
-    NSSegmentSwitchTracking, NSSegmentedControl, NSTextField, NSTextView,
-    NSUserInterfaceLayoutOrientation, NSView,
+    NSAccessibility, NSButton, NSColor, NSControlStateValueOn, NSDatePicker,
+    NSDatePickerElementFlags, NSPopUpButton, NSSegmentSwitchTracking, NSSegmentedControl,
+    NSTextField, NSTextView, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSArray, NSString, ns_string};
 use ritmo_app::Command;
 use ritmo_core::{
-    CapturedText, Estimate, Note, NoteDraft, NoteId, Project, ProjectDraft, ProjectId,
+    CapturedText, Estimate, LocalDay, Note, NoteDraft, NoteId, Project, ProjectDraft, ProjectId,
     ProjectState, Revision, Routine, RoutineDraft, RoutineId, Task, TaskId, Title, Weekdays,
 };
 
-use crate::editor::{text_area, time_picker};
+use crate::editor::{date_picker, text_area, time_picker};
 use crate::sheet::{Frame, checkbox, field, form_grid, text_of};
 use crate::window::{activate, spacer, stack};
 use crate::{strings, system};
@@ -228,6 +228,52 @@ const FOCUS_MINUTES: [u16; 6] = [10, 15, 25, 45, 60, 90];
 const USUAL_FOCUS: u16 = 25;
 
 /// Asks how long a focus session should be.
+/// Until when not to suggest a task.
+pub struct PostponeEditor {
+    pub frame: Frame,
+    task: TaskId,
+    pub picker: Retained<NSDatePicker>,
+}
+
+impl PostponeEditor {
+    pub fn new(task: &Task, tomorrow: LocalDay, target: &AnyObject, mtm: MainThreadMarker) -> Self {
+        let name = strings::FIELD_POSTPONE;
+        let elements = NSDatePickerElementFlags::YearMonthDay;
+        let picker = date_picker(name, elements, target, mtm);
+        picker.setMinDate(Some(&system::noon(tomorrow.date)));
+        // The same day of next week, until the user says otherwise.
+        let week = tomorrow.date + Duration::days(6);
+        picker.setDateValue(&system::noon(week));
+        let wrapping = |text| NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
+        let title = wrapping(task.content.title.as_str());
+        title.setMaximumNumberOfLines(3);
+        let note = wrapping(strings::POSTPONE_NOTE);
+        note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        let horizontal = NSUserInterfaceLayoutOrientation::Horizontal;
+        let row = stack(horizontal, &[&picker, &spacer(mtm)], mtm);
+        let grid = form_grid(&[(name, &row as &NSView)], mtm);
+        let views: [&NSView; 3] = [&title, &grid, &note];
+        let save = strings::POSTPONE_SAVE;
+        let frame = Frame::new(strings::EDITOR_POSTPONE, &views, save, target, mtm);
+        frame.window.setInitialFirstResponder(Some(&picker));
+        Self {
+            frame,
+            task: task.id,
+            picker,
+        }
+    }
+
+    pub fn command(&self) -> Result<Command, String> {
+        let timezone = system::timezone();
+        let date = system::timestamp(&self.picker.dateValue());
+        let date = date.with_timezone(&timezone).date_naive();
+        Ok(Command::PostponeTask(
+            self.task,
+            LocalDay { date, timezone },
+        ))
+    }
+}
+
 pub struct FocusEditor {
     pub frame: Frame,
     task: TaskId,

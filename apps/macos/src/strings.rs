@@ -159,6 +159,11 @@ pub const ADD_TODAY: &str = "Add to Today";
 pub const REMOVE_TODAY: &str = "Remove from Today";
 pub const MOVE_UP: &str = "Move Up";
 pub const POSTPONE: &str = "Postpone to Tomorrow";
+pub const POSTPONE_UNTIL: &str = "Postpone Until…";
+pub const EDITOR_POSTPONE: &str = "Postpone Until";
+pub const FIELD_POSTPONE: &str = "Bring it back on:";
+pub const POSTPONE_NOTE: &str = "It is not suggested until then. Its deadline does not change, and you are still told when it is near.";
+pub const POSTPONE_SAVE: &str = "Postpone";
 pub const STUCK: &str = "Hard to Start";
 pub const NEW_TASK: &str = "New Task…";
 
@@ -555,25 +560,33 @@ pub fn error(error: &AppError) -> String {
     match error {
         AppError::Domain(e) => domain_error(e),
         AppError::NotFound => "That item no longer exists.".into(),
+        AppError::DailyBackup(e) => {
+            format!(
+                "The automatic backup of today could not be made. {}",
+                repository_error(e)
+            )
+        }
         AppError::NothingToUndo => "There is nothing to undo.".into(),
-        AppError::Repository(e) => match e {
-            RepositoryError::Conflict => {
-                "That item has changed since then and was left as it is.".into()
-            }
-            RepositoryError::NewerSchema { .. } => {
-                "The data comes from a newer version of Ritmo. Update the app; nothing was modified."
-                    .into()
-            }
-            RepositoryError::Corrupt(detail) => format!(
-                "The data file is damaged or does not belong to Ritmo. It was not modified. ({detail})"
-            ),
-            RepositoryError::OwnFile => {
-                "That is the file Ritmo is using. Choose another one.".into()
-            }
-            RepositoryError::Storage(detail) => format!(
-                "Check the disk space and the permissions of the folder. ({detail})"
-            ),
-        },
+        AppError::Repository(e) => repository_error(e),
+    }
+}
+
+fn repository_error(error: &RepositoryError) -> String {
+    match error {
+        RepositoryError::Conflict => {
+            "That item has changed since then and was left as it is.".into()
+        }
+        RepositoryError::NewerSchema { .. } => {
+            "The data comes from a newer version of Ritmo. Update the app; nothing was modified."
+                .into()
+        }
+        RepositoryError::Corrupt(detail) => format!(
+            "The data file is damaged or does not belong to Ritmo. It was not modified. ({detail})"
+        ),
+        RepositoryError::OwnFile => "That is the file Ritmo is using. Choose another one.".into(),
+        RepositoryError::Storage(detail) => {
+            format!("Check the disk space and the permissions of the folder. ({detail})")
+        }
     }
 }
 

@@ -283,6 +283,10 @@ impl Repository for SqliteRepository {
         self.write_backup(path)
     }
 
+    fn backup_of_day(&self, date: NaiveDate) -> Result<()> {
+        self.write_backup_of_day(date)
+    }
+
     fn restore(&mut self, source: &Path, now: Timestamp) -> Result<()> {
         self.restore_from(source, now)
     }

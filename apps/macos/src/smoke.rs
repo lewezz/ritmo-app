@@ -13,7 +13,8 @@ use objc2::runtime::AnyObject;
 use objc2::{msg_send, sel};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
-    NSBitmapImageFileType, NSEvent, NSEventModifierFlags, NSEventType, NSText, NSView, NSWindow,
+    NSBitmapImageFileType, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSText, NSView,
+    NSWindow,
 };
 use objc2_foundation::{NSDictionary, NSIndexSet, NSPoint, NSString};
 use ritmo_app::Command;
@@ -951,6 +952,28 @@ fn read_steps(output: PathBuf) -> Vec<Step> {
             row_titles(c) == ["Write to Ana"] && select_first(c)
         }),
         shoot(&output, "15-tasks-dark"),
+        step("the menu of a row has all its actions", |c| {
+            let menu = NSMenu::new(objc2::MainThreadOnly::mtm(c));
+            c.show_row_menu(&menu, 0);
+            let has = |title| menu.indexOfItemWithTitle(&NSString::from_str(title)) >= 0;
+            has(strings::POSTPONE_UNTIL) && has(strings::START) && !has(strings::UNARCHIVE)
+        }),
+        step("⌥⌘P asks until when", |c| {
+            shortcut_with(c, "p", NSEventModifierFlags::Option) && c.sheet().is_some()
+        }),
+        shoot(&output, "15-postpone-dark"),
+        step("save the date", save_sheet),
+        step("postponed one week", |c| {
+            let Some(snapshot) = c.snapshot() else {
+                return false;
+            };
+            let week = snapshot.today.date + chrono::Duration::days(7);
+            c.sheet().is_none()
+                && snapshot.tasks.iter().any(|task| {
+                    let day = task.content.not_before;
+                    day.is_some_and(|day| day.date == week)
+                })
+        }),
         step("⌘4 in the dark", |c| shortcut(c, "4")),
         shoot(&output, "15-agenda-dark"),
         step("smallest window", |c| {

@@ -230,6 +230,44 @@ fn invalid_backups_change_nothing() {
 }
 
 #[test]
+fn one_automatic_backup_a_day_that_can_be_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = open(&dir);
+    app.capture("antes").unwrap();
+    app.tick().unwrap();
+    app.capture("después").unwrap();
+    app.tick().unwrap();
+    drop(app);
+    // The local date, which is not the one in UTC.
+    let folder = dir.path().join("Backups");
+    assert_eq!(files(&folder), ["automatic-2026-12-29.sqlite3"]);
+    // Opening again does not replace the one of the same date.
+    let mut app = open(&dir);
+    app.tick().unwrap();
+    let copy = folder.join("automatic-2026-12-29.sqlite3");
+    app.restore(&copy).unwrap();
+    assert_eq!(app.snapshot().unwrap().inbox.len(), 1);
+    drop(app);
+
+    let repository = SqliteRepository::open(&database(&dir)).unwrap();
+    let mut app = Ritmo::new(repository, Fixed(now() + chrono::Duration::days(1)));
+    app.tick().unwrap();
+    assert!(files(&folder).contains(&"automatic-2026-12-30.sqlite3".into()));
+}
+
+#[test]
+fn a_failed_automatic_backup_is_said_once_and_stops_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    // A file where the folder should be.
+    fs::write(dir.path().join("Backups"), "").unwrap();
+    let mut app = open(&dir);
+    assert!(matches!(app.tick(), Err(AppError::DailyBackup(_))));
+    app.tick().unwrap();
+    app.capture("sigue").unwrap();
+    assert_eq!(app.snapshot().unwrap().inbox.len(), 1);
+}
+
+#[test]
 fn a_backup_of_the_first_version_is_updated() {
     let dir = tempfile::tempdir().unwrap();
     let old = dir.path().join("old");

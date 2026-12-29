@@ -16,9 +16,9 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle,
     NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSColor, NSControl,
-    NSControlTextEditingDelegate, NSMenuItem, NSMenuItemValidation, NSModalResponse, NSTableColumn,
-    NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSText, NSTextField,
-    NSTextFieldDelegate, NSTextView, NSView, NSWorkspace,
+    NSControlTextEditingDelegate, NSMenu, NSMenuDelegate, NSMenuItem, NSMenuItemValidation,
+    NSModalResponse, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
+    NSText, NSTextField, NSTextFieldDelegate, NSTextView, NSView, NSWorkspace,
 };
 use objc2_foundation::{
     NSIndexSet, NSInteger, NSNotification, NSObject, NSString, NSURL, NSUndoManager,
@@ -33,7 +33,7 @@ use ritmo_storage::SqliteRepository;
 
 use crate::editor::Editor;
 use crate::event_editor::EventEditor;
-use crate::forms::{FocusEditor, NoteEditor, ProjectEditor, RoutineEditor};
+use crate::forms::{FocusEditor, NoteEditor, PostponeEditor, ProjectEditor, RoutineEditor};
 use crate::notifications::{Notice, Notifications, Permission};
 use crate::presenter::{self, Action, CardButton, RowId, Screen, Section, View};
 use crate::sheet::{Adjust, Sheet, Stuck};
@@ -152,6 +152,16 @@ define_class!(
             }
             self.ivars().quitting.set(true);
             NSApplicationTerminateReply::TerminateLater
+        }
+    }
+
+    // SAFETY: the signature matches the protocol.
+    unsafe impl NSMenuDelegate for Controller {
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            if let Some(ui) = self.ui() {
+                self.show_row_menu(menu, ui.list.clickedRow());
+            }
         }
     }
 
@@ -457,7 +467,7 @@ define_class!(
 
         #[unsafe(method(restoreBackup:))]
         fn restore_backup(&self, _sender: Option<&AnyObject>) {
-            let Some(path) = system::ask_file(self.mtm()) else {
+            let Some(path) = self.ask_backup() else {
                 return;
             };
             // The first button is the one Return presses: it must be harmless.
@@ -473,7 +483,7 @@ define_class!(
         #[unsafe(method(replaceDamaged:))]
         fn replace_damaged(&self, _sender: Option<&AnyObject>) {
             // Without a file it fails again, and offers the same options.
-            self.open_storage(system::ask_file(self.mtm()));
+            self.open_storage(self.ask_backup());
         }
 
         #[unsafe(method(adjustPlan:))]
@@ -646,6 +656,8 @@ impl Controller {
                 }
                 self.ivars().stored_draft.replace(draft);
                 self.show_snapshot(snapshot);
+                // Makes the backup of the day, with the window already usable.
+                self.send(Command::Refresh);
             }
             Event::OpenFailed(error) => self.open_failed(&error),
             Event::Finished {
@@ -813,6 +825,14 @@ impl Controller {
         }
     }
 
+    /// The panel starts in the folder of the automatic backups, which is hard
+    /// to find by hand.
+    fn ask_backup(&self) -> Option<PathBuf> {
+        let dir = self.ivars().data_dir.clone();
+        let dir = dir.or_else(|| system::default_data_dir().ok());
+        system::ask_file(dir.map(|dir| dir.join("Backups")).as_deref(), self.mtm())
+    }
+
     fn open_failed(&self, error: &AppError) {
         let damaged = matches!(error, AppError::Repository(RepositoryError::Corrupt(_)));
         let mut buttons = vec![strings::RETRY, strings::QUIT];
@@ -949,6 +969,9 @@ impl Controller {
         let buttons = &screen.card.as_ref()?.buttons;
         buttons.iter().find_map(|button| match button {
             CardButton::Task(Action::Stuck, id) if action == Action::Stuck => {
+                Some(RowId::Task(*id))
+            }
+            CardButton::Task(Action::Postpone, id) if action == Action::PostponeUntil => {
                 Some(RowId::Task(*id))
             }
             CardButton::Task(Action::Start, id)
@@ -1107,6 +1130,13 @@ impl Controller {
                 return;
             }
             (Action::Postpone, RowId::Task(id)) => Command::PostponeTask(id, tomorrow),
+            (Action::PostponeUntil, RowId::Task(id)) => {
+                if let Some(task) = snapshot.tasks.iter().find(|task| task.id == id) {
+                    let editor = PostponeEditor::new(task, tomorrow, self, self.mtm());
+                    self.present(Sheet::Postpone(editor));
+                }
+                return;
+            }
             (Action::AddToday, RowId::Task(id)) => Command::AddToToday(id),
             (Action::RemoveToday, RowId::Task(id)) => Command::RemoveFromToday(id),
             (Action::MoveUp, RowId::Task(id)) => Command::MoveUpToday(id),
@@ -1155,6 +1185,20 @@ impl Controller {
                 Sheet::Task(Editor::create(project, projects, self, mtm))
             }
         });
+    }
+
+    /// Selects the row, as Finder does, so that the menu acts on it.
+    pub fn show_row_menu(&self, menu: &NSMenu, row: NSInteger) {
+        let Some(ui) = self.ui() else { return };
+        let actions = match usize::try_from(row) {
+            Ok(index) if self.row_id(row).is_some() => {
+                let index = NSIndexSet::indexSetWithIndex(index);
+                ui.list.selectRowIndexes_byExtendingSelection(&index, false);
+                self.actions()
+            }
+            _ => Default::default(),
+        };
+        menu::fill_row_menu(menu, actions, self, self.mtm());
     }
 
     fn present(&self, sheet: Sheet) {

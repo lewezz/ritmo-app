@@ -21,7 +21,7 @@ by `rusqlite` and `uuid`), not tested.
 
 ## Verified
 
-`scripts/check.sh`, all green: format, 131 tests, clippy with `-D warnings`, release
+`scripts/check.sh`, all green: format, 133 tests, clippy with `-D warnings`, release
 bundle signed ad hoc and smoke test.
 
 - **Domain (51):** search without case nor accents, rules, next step of a project, projects on hold, weekdays, active time of a
@@ -29,7 +29,7 @@ bundle signed ad hoc and smoke test.
   appointments, midnight, clock changes (also at midnight), tasks that only fit in pieces, blocks that
   are not counted twice, and deadlines with a time.
 - **Presentation and forms (32).**
-- **Temporary SQLite (48):** backup and restore round trip, nine kinds of invalid backup
+- **Temporary SQLite (50):** one automatic backup a day, backup and restore round trip, nine kinds of invalid backup
   that change nothing, a damaged database, an export with every column, 1,000 records, migration from the first and third schemas, links between
   projects, tasks and notes, inbox to note and back, routines without backlog, sessions
   that are interrupted and never complete a task, reopening, atomicity with a simulated
@@ -71,7 +71,7 @@ inside the process and does not replace this:
 - [ ] Look on screen. In the smoke pictures the sidebar selection is black; it seems an
       effect of drawing it off screen.
 - [ ] The permission alert of macOS, refusing it, and opening Ritmo from a notification.
-- [ ] Dead keys (´ + a), mouse, double click, and that headings cannot be selected.
+- [ ] Dead keys (´ + a), mouse, the menu of a row with a real right click, double click, and that headings cannot be selected.
 - [ ] Full screen, long texts, and the smallest window with a full card.
 - [ ] The panels of File › Export, Back Up and Restore, and the confirmation of the latter.
       The smoke test sends their commands without opening them.
@@ -82,21 +82,19 @@ inside the process and does not replace this:
 
 ## Known limitations
 
-- Quick postponing is only to tomorrow; for another date, use Edit.
-- "Reserve Time" has no button in Tasks nor in the priorities: it is in the Item menu (⌘B).
+- "Reserve Time", "Start" and "Postpone Until" have no button in some lists: they are in the
+  Item menu and in the menu of the row (right click).
 - One range of work hours per day, within the same date (no night shifts).
 - Without work hours, appointments are shown but not subtracted from the available time.
 - Events do not repeat. Routines can only be marked for today.
 - The reminder of a routine follows the clock; if the app is not opened for four weeks after
   marking one early, that weekday stops being reminded until it is opened.
-- "Start" for a task that is not the next action is in the Item menu (⌘L) and, for
-  suggestions and tasks that need attention, also in a button.
 - Sleeping less than three minutes during a session counts as active time.
 - Finished sessions are stored but their history is not shown.
 - A project has no order of its own for its tasks, and notes have no formatting.
 - Search does not look at the original text of entries already made a task, appointment or
   note, only at the result.
-- Backups are made by hand, and the export cannot be imported.
+- Automatic backups are never deleted and are on the same disk as the data. The export cannot be imported.
 - Only for Apple silicon (arm64). Signed ad hoc: not notarised, for local use.
 - Interface only in English.
 

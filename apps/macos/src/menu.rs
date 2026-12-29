@@ -54,6 +54,24 @@ impl Builder<'_> {
     }
 }
 
+/// Menu of a row, with only what can be done with it.
+pub fn fill_row_menu(menu: &NSMenu, actions: &[Action], target: &AnyObject, mtm: MainThreadMarker) {
+    menu.removeAllItems();
+    let b = Builder { mtm, bar: menu };
+    for (tag, action) in Action::ALL.into_iter().enumerate() {
+        if actions.contains(&action) {
+            b.item(
+                menu,
+                action.title(),
+                sel!(performRowAction:),
+                "",
+                Some(target),
+            )
+            .setTag(tag as isize);
+        }
+    }
+}
+
 pub fn install(app: &NSApplication, target: &AnyObject, mtm: MainThreadMarker) {
     let bar = NSMenu::new(mtm);
     let b = Builder { mtm, bar: &bar };
@@ -129,6 +147,7 @@ pub fn install(app: &NSApplication, target: &AnyObject, mtm: MainThreadMarker) {
             // Up arrow, as AppKit names it in key equivalents.
             Action::MoveUp => ("\u{f700}", NSEventModifierFlags::Option),
             Action::Postpone => ("p", NSEventModifierFlags::Control),
+            Action::PostponeUntil => ("p", NSEventModifierFlags::Option),
             Action::Stuck => ("j", NSEventModifierFlags::empty()),
         };
         let item = b.item(&menu, action.title(), sel!(performRowAction:), key, own);

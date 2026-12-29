@@ -5,7 +5,7 @@ projects, notes, routines with local reminders,
 focus sessions, an optional weekly review and a realistic daily plan.
 Native Rust + AppKit, local SQLite data, no network and no accounts.
 
-Status and tests: [docs/ESTADO.md](docs/ESTADO.md). Specification (in Spanish):
+How to use it: [docs/MANUAL.md](docs/MANUAL.md). Status and tests: [docs/ESTADO.md](docs/ESTADO.md). Specification (in Spanish):
 [docs/PLAN_DESARROLLO.md](docs/PLAN_DESARROLLO.md). Decisions: [docs/adr](docs/adr).
 
 ## Requirements
@@ -31,6 +31,8 @@ encrypt it.
 
 ### Backups
 
+- Ritmo makes one a day by itself, in the `Backups` folder next to the database, and never
+  deletes them. They are on the same disk.
 - **File › Back Up…** writes one file with everything.
 - **File › Restore Backup…** replaces all the data with one, after checking it. The data it
   replaces is kept in the `Backups` folder, next to the database.
@@ -57,7 +59,7 @@ Settings. There are no reminders with `--data-dir` nor with `cargo run`.
 | ⌘T / ⇧⌘T / ⌃⇧⌘T | Make task / appointment / note | ⌥⌘N / ⌃⌘N | New appointment / note |
 | ⌘E / ⌘O | Edit / show project | ⌘B | Reserve time for a task |
 | ⌥⌘← / ⌥⌘→ | Previous / next dates | ⌥⌘T | Agenda: go to today |
-| ⌘D / ⌃⌘S / ⌘R | Done / skip routine / reopen | ⌃⌘P | Postpone to tomorrow |
+| ⌘D / ⌃⌘S / ⌘R | Done / skip routine / reopen | ⌃⌘P / ⌥⌘P | Postpone to tomorrow / until a date |
 | ⌃⌘T / ⌃⌘D | Add to / remove from Today | ⌥⌘↑ | Move priority up |
 | ⌘L / ⌥⌘L | Start / start with a timer | | |
 | ⌘F | Search everything | | |

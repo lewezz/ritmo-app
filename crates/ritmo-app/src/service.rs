@@ -123,6 +123,8 @@ pub struct Ritmo<R, C> {
     repository: R,
     clock: C,
     undo: Vec<UndoEntry>,
+    /// Date of the last automatic backup made or tried.
+    backed_up: Option<NaiveDate>,
 }
 
 impl<R: Repository, C: Clock> Ritmo<R, C> {
@@ -131,6 +133,7 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
             repository,
             clock,
             undo: Vec::new(),
+            backed_up: None,
         }
     }
 
@@ -334,9 +337,19 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
         self.change_focus(FocusSession::finish)
     }
 
-    /// Counts the time of the running session. To be called every minute.
+    /// Counts the time of the running session and makes the backup of the day.
+    /// To be called on opening and every minute.
     pub fn tick(&mut self) -> Result<(), AppError> {
-        self.update_running(|session, now| session.beat(now))
+        self.update_running(|session, now| session.beat(now))?;
+        let today = self.local_date();
+        if self.backed_up == Some(today) {
+            return Ok(());
+        }
+        // Also if it fails: once a day is enough to say so.
+        self.backed_up = Some(today);
+        self.repository
+            .backup_of_day(today)
+            .map_err(AppError::DailyBackup)
     }
 
     /// The app has just opened: if a session was running, nobody knows what

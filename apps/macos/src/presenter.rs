@@ -163,12 +163,13 @@ pub enum Action {
     RemoveToday,
     MoveUp,
     Postpone,
+    PostponeUntil,
     Stuck,
     Schedule,
 }
 
 impl Action {
-    pub const ALL: [Action; 18] = [
+    pub const ALL: [Action; 19] = [
         Action::Convert,
         Action::ConvertEvent,
         Action::ConvertNote,
@@ -185,6 +186,7 @@ impl Action {
         Action::RemoveToday,
         Action::MoveUp,
         Action::Postpone,
+        Action::PostponeUntil,
         Action::Stuck,
         Action::Schedule,
     ];
@@ -208,6 +210,7 @@ impl Action {
             Action::RemoveToday => strings::REMOVE_TODAY,
             Action::MoveUp => strings::MOVE_UP,
             Action::Postpone => strings::POSTPONE,
+            Action::PostponeUntil => strings::POSTPONE_UNTIL,
             Action::Stuck => strings::STUCK,
         }
     }
@@ -223,6 +226,7 @@ const OPEN_ACTIONS: &[Action] = &[
     Action::Schedule,
     Action::Start,
     Action::StartTimed,
+    Action::PostponeUntil,
 ];
 const PRIORITY_ACTIONS: &[Action] = &[
     Action::Complete,
@@ -233,6 +237,7 @@ const PRIORITY_ACTIONS: &[Action] = &[
     Action::Schedule,
     Action::Start,
     Action::StartTimed,
+    Action::PostponeUntil,
 ];
 const SUGGESTION_ACTIONS: &[Action] = &[
     Action::Complete,
@@ -241,6 +246,7 @@ const SUGGESTION_ACTIONS: &[Action] = &[
     Action::Schedule,
     Action::Start,
     Action::StartTimed,
+    Action::PostponeUntil,
 ];
 const ATTENTION_ACTIONS: &[Action] = &[
     Action::Complete,
@@ -250,6 +256,7 @@ const ATTENTION_ACTIONS: &[Action] = &[
     Action::Schedule,
     Action::Start,
     Action::StartTimed,
+    Action::PostponeUntil,
 ];
 const EVENT_ACTIONS: &[Action] = &[Action::Edit, Action::Archive];
 const PROJECT_ACTIONS: &[Action] = &[

@@ -4,6 +4,17 @@ set -eu
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 
+# Without this the binary has the folders, and so the user name, of whoever
+# builds it, and it is different in each folder. Separated by U+001F, because a
+# folder can have spaces.
+sep=$(printf '\037')
+CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+CARGO_ENCODED_RUSTFLAGS="$CARGO_ENCODED_RUSTFLAGS$sep--remap-path-prefix=$(rustc --print sysroot)=/rust"
+CARGO_ENCODED_RUSTFLAGS="$CARGO_ENCODED_RUSTFLAGS$sep--remap-path-prefix=$PWD=/ritmo"
+# The debug map is stripped later anyway, but the linker counts its paths in the
+# identifier of the binary.
+CARGO_ENCODED_RUSTFLAGS="$CARGO_ENCODED_RUSTFLAGS$sep-Clink-arg=-Wl,-S"
+export CARGO_ENCODED_RUSTFLAGS
 cargo build --release --locked -p ritmo-macos
 version=$(cargo pkgid --locked -p ritmo-macos | sed 's/.*[#@]//')
 

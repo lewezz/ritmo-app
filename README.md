@@ -71,6 +71,7 @@ scripts/check.sh   # everything below, in parallel
 cargo fmt --all -- --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
+scripts/check-release.sh # builds twice and checks that the app is identical and clean
 scripts/measure.sh # times with 1,000 records of each kind; needs a graphical session
 scripts/smoke.sh   # drives the real window with a temporary profile; needs a graphical session
 ```

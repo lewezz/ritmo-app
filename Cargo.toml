@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/ritmo-core", "crates/ritmo-app", "crates/ritmo-storage", "apps/macos"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+ritmo-core = { path = "crates/ritmo-core" }
+ritmo-app = { path = "crates/ritmo-app" }
+ritmo-storage = { path = "crates/ritmo-storage" }
+chrono = { version = "0.4.46", default-features = false, features = ["std", "clock"] }
+chrono-tz = "0.10.4"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+tempfile = "3.27.0"
+thiserror = "2.0.27"
+uuid = { version = "1.30.0", features = ["v4"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+# A panic must never unwind through AppKit frames: abort instead. Everything
+# acknowledged to the user is already committed to SQLite at that point.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = "thin"
+strip = "debuginfo"

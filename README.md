@@ -65,4 +65,3 @@ scripts/smoke.sh   # maneja la ventana real con un perfil temporal; necesita ses
 
 En un sistema que no sea macOS se pueden probar las tres primeras con
 `cargo test -p ritmo-core -p ritmo-app -p ritmo-storage`.
-# ritmo-app

@@ -1,0 +1,16 @@
+[package]
+name = "ritmo-app"
+description = "Use cases, ports and the serial worker that owns storage."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+chrono-tz.workspace = true
+ritmo-core.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

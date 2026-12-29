@@ -1,0 +1,127 @@
+use ritmo_app::RepositoryError;
+use rusqlite::{Connection, TransactionBehavior};
+
+use crate::storage_error;
+
+/// Marks the file as a Ritmo database ("RITM"), so another one is never migrated by mistake.
+const APPLICATION_ID: i64 = 0x5249_544D;
+
+/// `MIGRATIONS[n]` upgrades the schema from version `n` to `n + 1`.
+/// Append only: a published migration must never be edited.
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_inbox_and_tasks.sql"),
+    include_str!("../migrations/0002_daily_plan.sql"),
+];
+
+pub(crate) fn migrate(connection: &mut Connection) -> Result<(), RepositoryError> {
+    apply(connection, MIGRATIONS)
+}
+
+fn apply(connection: &mut Connection, migrations: &[&str]) -> Result<(), RepositoryError> {
+    let supported = migrations.len() as i64;
+    // Immediate: two processes opening a new database must not both migrate it.
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
+    let version = pragma(&tx, "user_version")?;
+    let application_id = pragma(&tx, "application_id")?;
+    let objects: i64 = tx
+        .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+        .map_err(storage_error)?;
+
+    let brand_new = objects == 0 && version == 0 && application_id == 0;
+    if !brand_new && application_id != APPLICATION_ID {
+        return Err(RepositoryError::Corrupt("not a Ritmo database".into()));
+    }
+    if version > supported {
+        return Err(RepositoryError::NewerSchema {
+            found: version,
+            supported,
+        });
+    }
+    let start = usize::try_from(version)
+        .map_err(|_| RepositoryError::Corrupt(format!("schema version {version}")))?;
+    for migration in &migrations[start..] {
+        tx.execute_batch(migration).map_err(storage_error)?;
+    }
+    tx.pragma_update(None, "application_id", APPLICATION_ID)
+        .map_err(storage_error)?;
+    tx.pragma_update(None, "user_version", supported)
+        .map_err(storage_error)?;
+    tx.commit().map_err(storage_error)
+}
+
+fn pragma(connection: &Connection, name: &str) -> Result<i64, RepositoryError> {
+    connection
+        .pragma_query_value(None, name, |row| row.get(0))
+        .map_err(storage_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn applies_only_pending_migrations_and_keeps_data() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let first = "CREATE TABLE a (x INTEGER); INSERT INTO a VALUES (7);";
+        apply(&mut db, &[first]).unwrap();
+        apply(
+            &mut db,
+            &[first, "ALTER TABLE a ADD COLUMN y INTEGER DEFAULT 1;"],
+        )
+        .unwrap();
+        let row: (i64, i64) = db
+            .query_row("SELECT x, y FROM a", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(row, (7, 1));
+        assert_eq!(pragma(&db, "user_version").unwrap(), 2);
+    }
+
+    #[test]
+    fn a_database_from_the_first_version_keeps_its_tasks() {
+        let mut db = Connection::open_in_memory().unwrap();
+        apply(&mut db, &MIGRATIONS[..1]).unwrap();
+        db.execute_batch(
+            "INSERT INTO tasks (id, title, details, state, created_at, updated_at, revision)
+             VALUES ('x', 'Pagar', '', 'open', 1, 1, 1)",
+        )
+        .unwrap();
+        migrate(&mut db).unwrap();
+        let row: (String, bool, Option<String>) = db
+            .query_row("SELECT title, important, waiting_for FROM tasks", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(row, ("Pagar".into(), false, None));
+    }
+
+    #[test]
+    fn a_failed_migration_leaves_the_previous_schema() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let first = "CREATE TABLE a (x INTEGER);";
+        apply(&mut db, &[first]).unwrap();
+        let broken = "CREATE TABLE b (x INTEGER); NOT SQL;";
+        assert!(apply(&mut db, &[first, broken]).is_err());
+        assert_eq!(pragma(&db, "user_version").unwrap(), 1);
+        assert!(db.prepare("SELECT * FROM b").is_err());
+    }
+
+    #[test]
+    fn newer_and_foreign_databases_are_rejected() {
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        db.pragma_update(None, "user_version", 99).unwrap();
+        assert!(matches!(
+            migrate(&mut db),
+            Err(RepositoryError::NewerSchema { found: 99, .. })
+        ));
+
+        let mut foreign = Connection::open_in_memory().unwrap();
+        foreign.execute_batch("CREATE TABLE other (x)").unwrap();
+        assert!(matches!(
+            migrate(&mut foreign),
+            Err(RepositoryError::Corrupt(_))
+        ));
+    }
+}

@@ -1,0 +1,947 @@
+//! Application delegate: connects the window, the editor and the storage worker.
+//!
+//! AppKit may call back synchronously from almost any method, so no `RefCell`
+//! borrow is ever held while calling it: values are copied out first.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use block2::RcBlock;
+use dispatch2::DispatchQueue;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication,
+    NSApplicationDelegate, NSApplicationTerminateReply, NSColor, NSControl,
+    NSControlTextEditingDelegate, NSMenuItem, NSMenuItemValidation, NSModalResponse, NSTableColumn,
+    NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSText, NSTextField,
+    NSTextFieldDelegate, NSTextView, NSView,
+};
+use objc2_foundation::{NSIndexSet, NSInteger, NSNotification, NSObject, NSString, NSUndoManager};
+use ritmo_app::{AppError, Command, Event, RepositoryError, Snapshot, SystemClock, Worker};
+use ritmo_core::LocalDay;
+use ritmo_storage::SqliteRepository;
+
+use crate::editor::Editor;
+use crate::presenter::{self, Action, CardButton, RowId, Screen, Section};
+use crate::sheet::{Adjust, Sheet, Stuck};
+use crate::system::{self, SystemDates};
+use crate::window::{self, MainWindow};
+use crate::{menu, strings};
+
+const DATABASE: &str = "ritmo.sqlite3";
+
+thread_local! {
+    /// Set once on the main thread. Keeps the controller alive for the whole
+    /// process, which makes it a valid weak target for every control.
+    static CONTROLLER: OnceCell<Retained<Controller>> = const { OnceCell::new() };
+}
+
+pub struct Ivars {
+    data_dir: Option<PathBuf>,
+    ui: OnceCell<MainWindow>,
+    worker: RefCell<Option<Worker>>,
+    snapshot: RefCell<Option<Rc<Snapshot>>>,
+    screen: RefCell<Option<Rc<Screen>>>,
+    section: Cell<Section>,
+    filters: [Cell<usize>; Section::ALL.len()],
+    sheet: RefCell<Option<Rc<Sheet>>>,
+    /// The open sheet sent its command and waits for the result.
+    submitted: Cell<bool>,
+    /// Text of the capture being saved, to avoid sending it twice.
+    capturing: RefCell<Option<String>>,
+    /// Last draft known to be in storage.
+    stored_draft: RefCell<String>,
+    quitting: Cell<bool>,
+    /// True while the table is refreshed by the program, not by the user.
+    refreshing: Cell<bool>,
+}
+
+define_class!(
+    // SAFETY:
+    // - NSObject has no subclassing requirements.
+    // - `Controller` does not implement `Drop`.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Ivars]
+    pub struct Controller;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for Controller {}
+
+    // SAFETY: the signatures match the protocol.
+    unsafe impl NSApplicationDelegate for Controller {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn did_finish_launching(&self, _notification: &NSNotification) {
+            let mtm = self.mtm();
+            let app = NSApplication::sharedApplication(mtm);
+            menu::install(&app, self, mtm);
+            let ui = self.ivars().ui.get_or_init(|| MainWindow::new(self, mtm));
+            self.select_section(Section::Today);
+            self.render();
+            ui.window.makeKeyAndOrderFront(None);
+            app.activate();
+            self.open_storage();
+        }
+
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn did_become_active(&self, _notification: &NSNotification) {
+            // The date may have changed since the last time.
+            if self.ivars().snapshot.borrow().is_some() {
+                self.send(Command::Refresh);
+            }
+        }
+
+        #[unsafe(method(applicationDidResignActive:))]
+        fn did_resign_active(&self, _notification: &NSNotification) {
+            self.save_draft();
+        }
+
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn quits_with_window(&self, _app: &NSApplication) -> bool {
+            true
+        }
+
+        #[unsafe(method(applicationSupportsSecureRestorableState:))]
+        fn secure_state(&self, _app: &NSApplication) -> bool {
+            true
+        }
+
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+            // Quitting must not discard a form without saying so.
+            if let Some(sheet) = self.sheet() {
+                sheet.frame().show_error(strings::SHEET_OPEN);
+                return NSApplicationTerminateReply::TerminateCancel;
+            }
+            // Also waits for the commands sent before: the worker is serial.
+            if self.ivars().snapshot.borrow().is_none() || !self.send(self.draft_command()) {
+                return NSApplicationTerminateReply::TerminateNow;
+            }
+            self.ivars().quitting.set(true);
+            NSApplicationTerminateReply::TerminateLater
+        }
+    }
+
+    // SAFETY: the signature matches the protocol.
+    unsafe impl NSMenuItemValidation for Controller {
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            self.validate(item)
+        }
+    }
+
+    // SAFETY: the signature matches the protocol.
+    unsafe impl NSTableViewDataSource for Controller {
+        #[unsafe(method(numberOfRowsInTableView:))]
+        fn number_of_rows(&self, table: &NSTableView) -> NSInteger {
+            if self.is_sidebar(table) {
+                return Section::ALL.len() as NSInteger;
+            }
+            self.screen().map_or(0, |s| s.rows.len() as NSInteger)
+        }
+    }
+
+    // SAFETY: the signatures match the protocol.
+    unsafe impl NSTableViewDelegate for Controller {
+        #[unsafe(method_id(tableView:viewForTableColumn:row:))]
+        fn view_for_row(
+            &self,
+            table: &NSTableView,
+            _column: Option<&NSTableColumn>,
+            row: NSInteger,
+        ) -> Option<Retained<NSView>> {
+            usize::try_from(row)
+                .ok()
+                .and_then(|row| self.cell(table, row))
+        }
+
+        #[unsafe(method(tableView:shouldSelectRow:))]
+        fn should_select(&self, table: &NSTableView, row: NSInteger) -> bool {
+            self.is_sidebar(table) || self.row_id(row).is_some()
+        }
+
+        #[unsafe(method(tableView:heightOfRow:))]
+        fn row_height(&self, table: &NSTableView, row: NSInteger) -> f64 {
+            if self.is_sidebar(table) || self.row_id(row).is_none() {
+                28.0
+            } else {
+                44.0
+            }
+        }
+
+        #[unsafe(method(tableViewSelectionDidChange:))]
+        fn selection_changed(&self, notification: &NSNotification) {
+            let table = notification
+                .object()
+                .and_then(|object| object.downcast::<NSTableView>().ok());
+            let Some(table) = table else { return };
+            if self.ivars().refreshing.get() {
+                return;
+            }
+            if self.is_sidebar(&table) {
+                let selected = usize::try_from(table.selectedRow()).ok();
+                if let Some(section) = selected.and_then(|row| Section::ALL.get(row)) {
+                    self.ivars().section.set(*section);
+                    self.render();
+                }
+            } else {
+                self.render_actions();
+            }
+        }
+    }
+
+    // SAFETY: the signature matches the protocol.
+    unsafe impl NSControlTextEditingDelegate for Controller {
+        #[unsafe(method(control:textView:doCommandBySelector:))]
+        fn do_command(&self, _control: &NSControl, _text: &NSTextView, command: Sel) -> bool {
+            if command == sel!(insertNewline:) {
+                self.capture();
+                true
+            } else if command == sel!(cancelOperation:) {
+                // The text stays in the field and in storage.
+                self.save_draft();
+                if let Some(ui) = self.ui() {
+                    ui.window.makeFirstResponder(Some(&ui.list));
+                }
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    // SAFETY: the protocol has no required methods.
+    unsafe impl NSTextFieldDelegate for Controller {}
+
+    /// Actions of buttons and menus.
+    impl Controller {
+        #[unsafe(method(submitCapture:))]
+        fn submit_capture(&self, _sender: Option<&AnyObject>) {
+            self.capture();
+        }
+
+        #[unsafe(method(focusCapture:))]
+        fn focus_capture(&self, _sender: Option<&AnyObject>) {
+            if let Some(ui) = self.ui() {
+                ui.window.makeKeyAndOrderFront(None);
+                ui.window.makeFirstResponder(Some(&ui.capture));
+            }
+        }
+
+        #[unsafe(method(showSection:))]
+        fn show_section(&self, sender: &NSMenuItem) {
+            let index = usize::try_from(sender.tag()).ok();
+            if let Some(section) = index.and_then(|i| Section::ALL.get(i)) {
+                self.select_section(*section);
+            }
+        }
+
+        #[unsafe(method(changeFilter:))]
+        fn change_filter(&self, _sender: Option<&AnyObject>) {
+            if let Some(ui) = self.ui()
+                && let Ok(filter) = usize::try_from(ui.filter.selectedSegment())
+            {
+                self.filter().set(filter);
+                self.render();
+            }
+        }
+
+        /// Sent by buttons and menu items, whose tag is an index of `Action::ALL`.
+        #[unsafe(method(performRowAction:))]
+        fn perform_row_action(&self, sender: &AnyObject) {
+            // SAFETY: NSControl and NSMenuItem both implement `tag`.
+            let tag: NSInteger = unsafe { msg_send![sender, tag] };
+            let action = usize::try_from(tag).ok().and_then(|i| Action::ALL.get(i));
+            if let Some(action) = action {
+                self.perform(*action);
+            }
+        }
+
+        /// Double click: open the row, whatever that means in this screen.
+        #[unsafe(method(openRow:))]
+        fn open_row(&self, _sender: Option<&AnyObject>) {
+            for action in [Action::Convert, Action::Edit] {
+                if self.actions().contains(&action) {
+                    return self.perform(action);
+                }
+            }
+        }
+
+        #[unsafe(method(newTask:))]
+        fn new_task(&self, _sender: Option<&AnyObject>) {
+            self.present(Sheet::Task(Editor::create(self, self.mtm())));
+        }
+
+        #[unsafe(method(undoLast:))]
+        fn undo_last(&self, _sender: Option<&AnyObject>) {
+            match self.typing_undo() {
+                Some(manager) => manager.undo(),
+                None if self.can_undo_action() => {
+                    self.send_visibly(Command::Undo);
+                }
+                None => {}
+            }
+        }
+
+        /// Sent by the buttons of the card, whose tag is their position.
+        #[unsafe(method(performCardButton:))]
+        fn perform_card_button(&self, sender: &NSControl) {
+            let button = self
+                .screen()
+                .and_then(|s| s.card.as_ref()?.buttons.get(sender.tag() as usize).copied());
+            match button {
+                Some(CardButton::UsePlan) => {
+                    if let Some(snapshot) = self.snapshot() {
+                        let today = &snapshot.today;
+                        self.send_visibly(Command::PlanToday(today.capacity, today.mode));
+                    }
+                }
+                Some(CardButton::Adjust) => self.adjust(),
+                Some(CardButton::Task(action, id)) => self.run(action, RowId::Task(id)),
+                None => {}
+            }
+        }
+
+        #[unsafe(method(adjustPlan:))]
+        fn adjust_plan(&self, _sender: Option<&AnyObject>) {
+            self.adjust();
+        }
+
+        #[unsafe(method(refreshSheet:))]
+        fn refresh_sheet(&self, _sender: Option<&AnyObject>) {
+            if let Some(sheet) = self.sheet() {
+                sheet.refresh();
+            }
+        }
+
+        #[unsafe(method(saveSheet:))]
+        fn save_sheet(&self, _sender: Option<&AnyObject>) {
+            let Some(sheet) = self.sheet() else { return };
+            match sheet.command() {
+                Ok(command) => {
+                    sheet.frame().show_saving();
+                    self.ivars().submitted.set(true);
+                    if !self.send(command) {
+                        self.ivars().submitted.set(false);
+                        sheet.frame().show_error(strings::WORKER_STOPPED);
+                    }
+                }
+                Err(message) => sheet.frame().show_error(&message),
+            }
+        }
+
+        #[unsafe(method(cancelSheet:))]
+        fn cancel_sheet(&self, _sender: Option<&AnyObject>) {
+            self.close_sheet();
+        }
+    }
+);
+
+impl Controller {
+    /// Creates the only controller of the process.
+    pub fn install(mtm: MainThreadMarker, data_dir: Option<PathBuf>) -> Retained<Self> {
+        CONTROLLER.with(|cell| {
+            cell.get_or_init(|| {
+                let this = Self::alloc(mtm).set_ivars(Ivars {
+                    data_dir,
+                    ui: OnceCell::new(),
+                    worker: RefCell::new(None),
+                    snapshot: RefCell::new(None),
+                    screen: RefCell::new(None),
+                    section: Cell::new(Section::Today),
+                    filters: Default::default(),
+                    sheet: RefCell::new(None),
+                    submitted: Cell::new(false),
+                    capturing: RefCell::new(None),
+                    stored_draft: RefCell::new(String::new()),
+                    quitting: Cell::new(false),
+                    refreshing: Cell::new(false),
+                });
+                // SAFETY: the signature of NSObject's `init` is correct.
+                unsafe { msg_send![super(this), init] }
+            })
+            .clone()
+        })
+    }
+
+    pub fn ui(&self) -> Option<&MainWindow> {
+        self.ivars().ui.get()
+    }
+
+    pub fn sheet(&self) -> Option<Rc<Sheet>> {
+        self.ivars().sheet.borrow().clone()
+    }
+
+    pub fn snapshot(&self) -> Option<Rc<Snapshot>> {
+        self.ivars().snapshot.borrow().clone()
+    }
+
+    pub fn screen(&self) -> Option<Rc<Screen>> {
+        self.ivars().screen.borrow().clone()
+    }
+
+    fn filter(&self) -> &Cell<usize> {
+        &self.ivars().filters[self.ivars().section.get() as usize]
+    }
+
+    fn is_sidebar(&self, table: &NSTableView) -> bool {
+        self.ui()
+            .is_some_and(|ui| std::ptr::eq::<NSTableView>(&*ui.sidebar, table))
+    }
+
+    fn cell(&self, table: &NSTableView, row: usize) -> Option<Retained<NSView>> {
+        if self.is_sidebar(table) {
+            let section = *Section::ALL.get(row)?;
+            let count = match (section, self.snapshot()) {
+                (Section::Inbox, Some(snapshot)) => presenter::pending_count(&snapshot),
+                _ => 0,
+            };
+            return Some(window::sidebar_cell(section, count, self.mtm()));
+        }
+        let screen = self.screen()?;
+        Some(window::row_cell(screen.rows.get(row)?, self.mtm()))
+    }
+
+    // MARK: storage
+
+    fn open_storage(&self) {
+        let data_dir = self.ivars().data_dir.clone();
+        let open = move || {
+            let storage = |e: std::io::Error| RepositoryError::Storage(Box::new(e));
+            let dir = match data_dir {
+                Some(dir) => dir,
+                None => system::default_data_dir().map_err(storage)?,
+            };
+            create_private_dir(&dir).map_err(storage)?;
+            Ok(SqliteRepository::open(&dir.join(DATABASE))?)
+        };
+        let notify = |event| {
+            DispatchQueue::main().exec_async(move || {
+                CONTROLLER.with(|cell| {
+                    if let Some(controller) = cell.get() {
+                        controller.handle(event);
+                    }
+                });
+            });
+        };
+        let clock = SystemClock {
+            timezone: system::timezone,
+        };
+        match Worker::spawn(open, clock, notify) {
+            Ok(worker) => {
+                self.ivars().worker.replace(Some(worker));
+            }
+            Err(e) => self.open_failed(&RepositoryError::Storage(Box::new(e)).into()),
+        }
+    }
+
+    /// Returns false if the worker is gone, in which case nothing will be saved.
+    fn send(&self, command: Command) -> bool {
+        let worker = self.ivars().worker.borrow();
+        worker.as_ref().is_some_and(|w| w.send(command).is_ok())
+    }
+
+    fn send_visibly(&self, command: Command) -> bool {
+        self.set_status(strings::SAVING, false);
+        let sent = self.send(command);
+        if !sent {
+            self.set_status(strings::WORKER_STOPPED, true);
+        }
+        sent
+    }
+
+    fn handle(&self, event: Event) {
+        match event {
+            Event::Opened { draft, snapshot } => {
+                if let Some(ui) = self.ui() {
+                    // Something may have been typed while the storage was opening.
+                    let typed = ui.capture.stringValue().to_string();
+                    if typed.is_empty() {
+                        ui.capture.setStringValue(&NSString::from_str(&draft));
+                    }
+                }
+                self.ivars().stored_draft.replace(draft);
+                self.show_snapshot(snapshot);
+            }
+            Event::OpenFailed(error) => self.open_failed(&error),
+            Event::Finished {
+                command,
+                result,
+                snapshot,
+            } => {
+                let read_error = match snapshot {
+                    Ok(snapshot) => {
+                        self.show_snapshot(snapshot);
+                        None
+                    }
+                    Err(error) => Some(error),
+                };
+                self.finished(command, result);
+                if let Some(error) = read_error {
+                    self.set_status(&strings::error(&error), true);
+                }
+            }
+        }
+    }
+
+    fn finished(&self, command: Command, result: Result<(), AppError>) {
+        match command {
+            Command::Refresh => {}
+            Command::SaveDraft(text) => self.draft_saved(text, result),
+            Command::Capture(text) => self.capture_finished(&text, result),
+            _ if self.ivars().submitted.replace(false) => match (result, self.sheet()) {
+                (Ok(()), _) => {
+                    self.close_sheet();
+                    self.set_status(strings::SAVED, false);
+                }
+                (Err(error), Some(sheet)) => {
+                    sheet.frame().show_error(&strings::not_saved(&error));
+                }
+                (Err(error), None) => self.set_status(&strings::not_saved(&error), true),
+            },
+            Command::Undo => match result {
+                Ok(()) => self.set_status(strings::UNDONE, false),
+                Err(error) => self.set_status(&strings::error(&error), true),
+            },
+            _ => match result {
+                Ok(()) => self.set_status(strings::SAVED, false),
+                Err(error) => self.set_status(&strings::not_saved(&error), true),
+            },
+        }
+    }
+
+    fn open_failed(&self, error: &AppError) {
+        let answer = self.alert(
+            strings::OPEN_FAILED,
+            &strings::error(error),
+            strings::RETRY,
+            strings::QUIT,
+        );
+        if answer == NSAlertFirstButtonReturn {
+            self.open_storage();
+        } else {
+            NSApplication::sharedApplication(self.mtm()).terminate(None);
+        }
+    }
+
+    // MARK: capture
+
+    fn capture(&self) {
+        let Some(ui) = self.ui() else { return };
+        let text = ui.capture.stringValue().to_string();
+        let busy = self.ivars().capturing.borrow().is_some();
+        if text.trim().is_empty() || busy || self.snapshot().is_none() {
+            return;
+        }
+        if self.send_visibly(Command::Capture(text.clone())) {
+            self.ivars().capturing.replace(Some(text));
+        }
+    }
+
+    /// The field is only cleared here, once the text is committed.
+    fn capture_finished(&self, text: &str, result: Result<(), AppError>) {
+        self.ivars().capturing.replace(None);
+        let Some(ui) = self.ui() else { return };
+        match result {
+            Ok(()) => {
+                let current = ui.capture.stringValue().to_string();
+                let rest = presenter::remaining_draft(&current, text);
+                ui.capture.setStringValue(&NSString::from_str(&rest));
+                if let Some(manager) = ui.capture.currentEditor().and_then(|e| e.undoManager()) {
+                    // ⌘Z must not bring back text that is already in the inbox.
+                    manager.removeAllActions();
+                }
+                self.save_draft();
+                self.set_status(strings::CAPTURED, false);
+            }
+            Err(error) => self.set_status(&strings::not_saved(&error), true),
+        }
+    }
+
+    fn draft_command(&self) -> Command {
+        let text = self.ui().map(|ui| ui.capture.stringValue().to_string());
+        Command::SaveDraft(text.unwrap_or_default())
+    }
+
+    fn save_draft(&self) {
+        let ready = self.snapshot().is_some() && self.ivars().capturing.borrow().is_none();
+        let command = self.draft_command();
+        let changed = !matches!(&command, Command::SaveDraft(text)
+            if *text == *self.ivars().stored_draft.borrow());
+        if ready && changed {
+            self.send(command);
+        }
+    }
+
+    fn draft_saved(&self, text: String, result: Result<(), AppError>) {
+        let quitting = self.ivars().quitting.replace(false);
+        let app = NSApplication::sharedApplication(self.mtm());
+        match result {
+            Ok(()) => {
+                if !text.is_empty() {
+                    self.set_status(strings::DRAFT_KEPT, false);
+                }
+                self.ivars().stored_draft.replace(text);
+                if quitting {
+                    app.replyToApplicationShouldTerminate(true);
+                }
+            }
+            Err(error) if quitting => {
+                let quit = text.is_empty()
+                    || self.alert(
+                        strings::DRAFT_LOST_TITLE,
+                        &format!(
+                            "{}\n\n{}",
+                            strings::error(&error),
+                            strings::draft_lost(&text)
+                        ),
+                        strings::KEEP_OPEN,
+                        strings::QUIT_ANYWAY,
+                    ) != NSAlertFirstButtonReturn;
+                app.replyToApplicationShouldTerminate(quit);
+            }
+            Err(error) => self.set_status(&strings::not_saved(&error), true),
+        }
+    }
+
+    // MARK: rows and editor
+
+    fn selected(&self) -> Option<RowId> {
+        self.row_id(self.ui()?.list.selectedRow())
+    }
+
+    /// `None` for headings and for the -1 that AppKit uses as "no row".
+    fn row_id(&self, row: NSInteger) -> Option<RowId> {
+        let row = usize::try_from(row).ok()?;
+        self.screen()?.rows.get(row)?.id
+    }
+
+    /// Actions of the selected row.
+    fn actions(&self) -> &'static [Action] {
+        let row = || {
+            let row = usize::try_from(self.ui()?.list.selectedRow()).ok()?;
+            Some(self.screen()?.rows.get(row)?.actions)
+        };
+        row().unwrap_or_default()
+    }
+
+    /// The row an action applies to: the selected one or, for the help to
+    /// start, also the next action.
+    fn target(&self, action: Action) -> Option<RowId> {
+        if self.actions().contains(&action) {
+            return self.selected();
+        }
+        let screen = self.screen()?;
+        let buttons = &screen.card.as_ref()?.buttons;
+        buttons.iter().find_map(|button| match button {
+            CardButton::Task(Action::Stuck, id) if action == Action::Stuck => {
+                Some(RowId::Task(*id))
+            }
+            _ => None,
+        })
+    }
+
+    fn perform(&self, action: Action) {
+        if let Some(row) = self.target(action) {
+            self.run(action, row);
+        }
+    }
+
+    fn adjust(&self) {
+        if let Some(snapshot) = self.snapshot() {
+            let sheet = Adjust::new(&snapshot.today, self, self.mtm());
+            self.present(Sheet::Adjust(sheet));
+        }
+    }
+
+    fn run(&self, action: Action, row: RowId) {
+        let Some(snapshot) = self.snapshot() else {
+            return;
+        };
+        if self.sheet().is_some() {
+            return;
+        }
+        let today = &snapshot.today;
+        let tomorrow = LocalDay {
+            // Only fails at the end of the calendar, 260 millennia from now.
+            date: today.date.succ_opt().unwrap_or(today.date),
+            timezone: today.timezone,
+        };
+        let command = match (action, row) {
+            (Action::Convert, RowId::Item(id)) => {
+                if let Some(item) = snapshot.inbox.iter().find(|item| item.id == id) {
+                    self.present(Sheet::Task(Editor::convert(item, self, self.mtm())));
+                }
+                return;
+            }
+            (Action::Edit, RowId::Task(id)) => {
+                if let Some(task) = snapshot.tasks.iter().find(|task| task.id == id) {
+                    self.present(Sheet::Task(Editor::edit(task, self, self.mtm())));
+                }
+                return;
+            }
+            (Action::Stuck, RowId::Task(id)) => {
+                if let Some(task) = snapshot.tasks.iter().find(|task| task.id == id) {
+                    let sheet = Stuck::new(task, tomorrow, self, self.mtm());
+                    self.present(Sheet::Stuck(sheet));
+                }
+                return;
+            }
+            (Action::Postpone, RowId::Task(id)) => Command::PostponeTask(id, tomorrow),
+            (Action::AddToday, RowId::Task(id)) => Command::AddToToday(id),
+            (Action::RemoveToday, RowId::Task(id)) => Command::RemoveFromToday(id),
+            (Action::MoveUp, RowId::Task(id)) => Command::MoveUpToday(id),
+            (Action::Complete, RowId::Task(id)) => Command::CompleteTask(id),
+            (Action::Reopen, RowId::Task(id)) => Command::ReopenTask(id),
+            (Action::Archive, RowId::Task(id)) => Command::ArchiveTask(id),
+            (Action::Unarchive, RowId::Task(id)) => Command::UnarchiveTask(id),
+            (Action::Archive, RowId::Item(id)) => Command::ArchiveItem(id),
+            (Action::Unarchive, RowId::Item(id)) => Command::UnarchiveItem(id),
+            // No row offers these.
+            (Action::Convert, RowId::Task(_)) | (_, RowId::Item(_)) => return,
+        };
+        self.send_visibly(command);
+    }
+
+    fn present(&self, sheet: Sheet) {
+        let Some(ui) = self.ui() else { return };
+        if self.sheet().is_some() || self.snapshot().is_none() {
+            return;
+        }
+        let sheet = Rc::new(sheet);
+        self.ivars().submitted.set(false);
+        self.ivars().sheet.replace(Some(sheet.clone()));
+        let ended = RcBlock::new(|_: NSModalResponse| {});
+        ui.window
+            .beginSheet_completionHandler(&sheet.frame().window, Some(&ended));
+    }
+
+    fn close_sheet(&self) {
+        let sheet = self.ivars().sheet.take();
+        if let (Some(sheet), Some(ui)) = (sheet, self.ui()) {
+            ui.window.endSheet(&sheet.frame().window);
+            sheet.frame().window.orderOut(None);
+        }
+    }
+
+    // MARK: undo
+
+    /// Undo manager of the text being edited, if there is some typing to undo.
+    fn typing_undo(&self) -> Option<Retained<NSUndoManager>> {
+        let app = NSApplication::sharedApplication(self.mtm());
+        let responder = app.keyWindow()?.firstResponder()?;
+        let manager = responder.downcast::<NSText>().ok()?.undoManager()?;
+        manager.canUndo().then_some(manager)
+    }
+
+    fn can_undo_action(&self) -> bool {
+        self.sheet().is_none() && self.snapshot().is_some_and(|s| s.undo.is_some())
+    }
+
+    fn validate(&self, item: &NSMenuItem) -> bool {
+        let Some(action) = item.action() else {
+            return false;
+        };
+        let free = self.sheet().is_none() && self.snapshot().is_some();
+        if action == sel!(undoLast:) {
+            let typing = self.typing_undo().is_some();
+            let kind = self.snapshot().and_then(|s| s.undo);
+            let title = match kind {
+                _ if typing => strings::MENU_UNDO_TYPING.to_owned(),
+                Some(kind) => strings::undo(kind),
+                None => strings::MENU_UNDO.to_owned(),
+            };
+            item.setTitle(&NSString::from_str(&title));
+            typing || self.can_undo_action()
+        } else if action == sel!(performRowAction:) {
+            let row_action = usize::try_from(item.tag())
+                .ok()
+                .and_then(|i| Action::ALL.get(i));
+            free && row_action.is_some_and(|a| self.target(*a).is_some())
+        } else {
+            free
+        }
+    }
+
+    // MARK: rendering
+
+    fn show_snapshot(&self, snapshot: Snapshot) {
+        self.ivars().snapshot.replace(Some(Rc::new(snapshot)));
+        self.render();
+    }
+
+    fn select_section(&self, section: Section) {
+        if let Some(ui) = self.ui() {
+            // Notifies the delegate, which renders the section.
+            let index = NSIndexSet::indexSetWithIndex(section as usize);
+            ui.sidebar
+                .selectRowIndexes_byExtendingSelection(&index, false);
+        }
+    }
+
+    fn render(&self) {
+        let Some(ui) = self.ui() else { return };
+        let section = self.ivars().section.get();
+        let filter = self.filter().get();
+        let selected = self.selected();
+        let previous_row = ui.list.selectedRow();
+
+        let screen = self.snapshot().map(|snapshot| {
+            Rc::new(presenter::screen(
+                &snapshot,
+                section,
+                filter,
+                &SystemDates::new(),
+            ))
+        });
+        self.ivars().screen.replace(screen.clone());
+
+        let title = NSString::from_str(section.title());
+        ui.heading.setStringValue(&title);
+        ui.list.setAccessibilityLabel(Some(&title));
+        let filters = section.filters();
+        ui.filter.setHidden(filters.is_empty());
+        ui.filter.setSegmentCount(filters.len() as NSInteger);
+        for (index, text) in filters.iter().enumerate() {
+            ui.filter
+                .setLabel_forSegment(&NSString::from_str(text), index as NSInteger);
+        }
+        if !filters.is_empty() {
+            ui.filter.setSelectedSegment(filter as NSInteger);
+        }
+        let (caption, empty) = match &screen {
+            // A card already says why the list is empty.
+            Some(screen) if screen.rows.is_empty() && screen.card.is_none() => {
+                (screen.caption, screen.empty)
+            }
+            Some(screen) => (screen.caption, ""),
+            None => ("", strings::LOADING),
+        };
+        ui.caption.setStringValue(&NSString::from_str(caption));
+        ui.caption.setHidden(caption.is_empty());
+        self.render_card(ui, screen.as_deref());
+        ui.empty.setStringValue(&NSString::from_str(empty));
+        ui.empty.setHidden(empty.is_empty());
+
+        self.ivars().refreshing.set(true);
+        ui.list.reloadData();
+        let rows = screen.as_deref().map_or(&[][..], |s| &s.rows);
+        let position = selected.and_then(|id| rows.iter().position(|row| row.id == Some(id)));
+        // If the selected row left the list, its neighbour takes its place.
+        let fallback = || {
+            let row = usize::try_from(previous_row).ok()?;
+            selected
+                .and(rows.len().checked_sub(1))
+                .map(|last| row.min(last))
+        };
+        match position.or_else(fallback) {
+            Some(row) => {
+                let index = NSIndexSet::indexSetWithIndex(row);
+                ui.list.selectRowIndexes_byExtendingSelection(&index, false);
+            }
+            // SAFETY: a nil sender is valid for this action.
+            None => unsafe { ui.list.deselectAll(None) },
+        }
+        ui.sidebar.reloadDataForRowIndexes_columnIndexes(
+            &NSIndexSet::indexSetWithIndex(Section::Inbox as usize),
+            &NSIndexSet::indexSetWithIndex(0),
+        );
+        self.ivars().refreshing.set(false);
+
+        let ready = screen.is_some();
+        ui.capture_button.setEnabled(ready);
+        ui.new_task.setEnabled(ready);
+        self.render_actions();
+        let undo = self.snapshot().and_then(|s| s.undo);
+        ui.undo.setHidden(undo.is_none());
+        if let Some(kind) = undo {
+            ui.undo.setTitle(&NSString::from_str(&strings::undo(kind)));
+        }
+    }
+
+    fn render_card(&self, ui: &MainWindow, screen: Option<&Screen>) {
+        let card = screen.and_then(|screen| screen.card.as_ref());
+        ui.card.view.setHidden(card.is_none());
+        let Some(card) = card else { return };
+        let set = |field: &NSTextField, text: &str| {
+            field.setStringValue(&NSString::from_str(text));
+            field.setHidden(text.is_empty());
+        };
+        set(&ui.card.label, card.label);
+        set(&ui.card.title, &card.title);
+        set(&ui.card.text, &card.text);
+        for (index, view) in ui.card.buttons.iter().enumerate() {
+            let button = card.buttons.get(index);
+            view.setHidden(button.is_none());
+            if let Some(button) = button {
+                view.setTitle(&NSString::from_str(button.title()));
+            }
+        }
+    }
+
+    /// Buttons of the selected row, or those of the first one, disabled.
+    fn render_actions(&self) {
+        let Some(ui) = self.ui() else { return };
+        let enabled = self.selected().is_some();
+        let first = || {
+            let screen = self.screen()?;
+            let row = screen.rows.iter().find(|row| row.id.is_some())?;
+            Some(row.actions)
+        };
+        let actions = if enabled {
+            self.actions()
+        } else {
+            first().unwrap_or_default()
+        };
+        for (index, button) in ui.actions.iter().enumerate() {
+            let action = actions.get(index);
+            button.setHidden(action.is_none());
+            if let Some(action) = action {
+                button.setTitle(&NSString::from_str(action.title()));
+                button.setTag(*action as NSInteger);
+            }
+            button.setEnabled(enabled);
+        }
+    }
+
+    fn set_status(&self, text: &str, is_error: bool) {
+        let Some(ui) = self.ui() else { return };
+        let text = NSString::from_str(text);
+        ui.status.setStringValue(&text);
+        ui.status.setToolTip(Some(&text));
+        let color = if is_error {
+            NSColor::systemRedColor()
+        } else {
+            NSColor::secondaryLabelColor()
+        };
+        ui.status.setTextColor(Some(&color));
+    }
+
+    fn alert(&self, title: &str, text: &str, first: &str, second: &str) -> NSModalResponse {
+        let alert = NSAlert::new(self.mtm());
+        alert.setAlertStyle(NSAlertStyle::Warning);
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(text));
+        alert.addButtonWithTitle(&NSString::from_str(first));
+        alert.addButtonWithTitle(&NSString::from_str(second));
+        alert.runModal()
+    }
+}
+
+/// The folder holds personal data: only its owner can enter.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+/// Runs `work` with the controller. Only for code already on the main thread.
+#[cfg(feature = "smoke")]
+pub fn with_controller<T>(work: impl FnOnce(&Controller) -> T) -> Option<T> {
+    CONTROLLER.with(|cell| cell.get().map(|controller| work(controller)))
+}

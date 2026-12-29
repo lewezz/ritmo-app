@@ -1,0 +1,794 @@
+//! Decides what each screen shows. Pure: no AppKit types, so it is unit tested.
+
+use ritmo_app::Snapshot;
+use ritmo_core::{
+    DailyPlan, InboxItem, InboxItemId, InboxState, LeftOut, LocalDay, PlanItemState, Rank,
+    Suggestion, Task, TaskId, TaskState, Timestamp, Title,
+};
+
+use crate::strings;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Today,
+    Inbox,
+    Tasks,
+}
+
+impl Section {
+    pub const ALL: [Section; 3] = [Section::Today, Section::Inbox, Section::Tasks];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Section::Today => strings::TODAY,
+            Section::Inbox => strings::INBOX,
+            Section::Tasks => strings::TASKS,
+        }
+    }
+
+    /// SF Symbol of the sidebar.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Section::Today => "sun.max",
+            Section::Inbox => "tray",
+            Section::Tasks => "checklist",
+        }
+    }
+
+    pub fn filters(self) -> &'static [&'static str] {
+        match self {
+            Section::Today => &[],
+            Section::Inbox => &[strings::PENDING, strings::ARCHIVED],
+            Section::Tasks => &[strings::OPEN, strings::COMPLETED, strings::ARCHIVED],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowId {
+    Item(InboxItemId),
+    Task(TaskId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// `None` for a heading, which cannot be selected.
+    pub id: Option<RowId>,
+    pub title: String,
+    pub subtitle: String,
+    pub actions: &'static [Action],
+}
+
+impl Row {
+    fn heading(title: impl Into<String>) -> Self {
+        Self {
+            id: None,
+            title: title.into(),
+            subtitle: String::new(),
+            actions: &[],
+        }
+    }
+}
+
+/// What can be done with the selected row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Convert,
+    Complete,
+    Reopen,
+    Edit,
+    Archive,
+    Unarchive,
+    AddToday,
+    RemoveToday,
+    MoveUp,
+    Postpone,
+    Stuck,
+}
+
+impl Action {
+    pub const ALL: [Action; 11] = [
+        Action::Convert,
+        Action::Complete,
+        Action::Reopen,
+        Action::Edit,
+        Action::Archive,
+        Action::Unarchive,
+        Action::AddToday,
+        Action::RemoveToday,
+        Action::MoveUp,
+        Action::Postpone,
+        Action::Stuck,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Action::Convert => strings::CONVERT,
+            Action::Complete => strings::COMPLETE,
+            Action::Reopen => strings::REOPEN,
+            Action::Edit => strings::EDIT,
+            Action::Archive => strings::ARCHIVE,
+            Action::Unarchive => strings::UNARCHIVE,
+            Action::AddToday => strings::ADD_TODAY,
+            Action::RemoveToday => strings::REMOVE_TODAY,
+            Action::MoveUp => strings::MOVE_UP,
+            Action::Postpone => strings::POSTPONE,
+            Action::Stuck => strings::STUCK,
+        }
+    }
+}
+
+const OPEN_ACTIONS: &[Action] = &[
+    Action::Complete,
+    Action::AddToday,
+    Action::Edit,
+    Action::Postpone,
+    Action::Archive,
+];
+const PRIORITY_ACTIONS: &[Action] = &[
+    Action::Complete,
+    Action::RemoveToday,
+    Action::MoveUp,
+    Action::Edit,
+    Action::Postpone,
+];
+const SUGGESTION_ACTIONS: &[Action] = &[Action::Complete, Action::Edit, Action::Postpone];
+const ATTENTION_ACTIONS: &[Action] = &[
+    Action::Complete,
+    Action::AddToday,
+    Action::Edit,
+    Action::Postpone,
+];
+const COMPLETED_ACTIONS: &[Action] = &[Action::Reopen, Action::Edit, Action::Archive];
+
+/// Button of the card at the top of Today.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardButton {
+    UsePlan,
+    Adjust,
+    Task(Action, TaskId),
+}
+
+impl CardButton {
+    pub fn title(self) -> &'static str {
+        match self {
+            CardButton::UsePlan => strings::USE_PLAN,
+            CardButton::Adjust => strings::ADJUST,
+            CardButton::Task(action, _) => action.title(),
+        }
+    }
+}
+
+/// The one thing Today puts first: a next action or a proposal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    pub label: &'static str,
+    pub title: String,
+    pub text: String,
+    pub buttons: Vec<CardButton>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screen {
+    pub caption: &'static str,
+    pub empty: &'static str,
+    pub card: Option<Card>,
+    pub rows: Vec<Row>,
+}
+
+/// Date formatting belongs to the system locale, so the caller provides it.
+pub trait DateText {
+    fn day(&self, due: &LocalDay) -> String;
+    fn instant(&self, at: Timestamp) -> String;
+}
+
+pub fn pending_count(snapshot: &Snapshot) -> usize {
+    let pending = |item: &&InboxItem| item.state == InboxState::Pending;
+    snapshot.inbox.iter().filter(pending).count()
+}
+
+pub fn screen(
+    snapshot: &Snapshot,
+    section: Section,
+    filter: usize,
+    dates: &dyn DateText,
+) -> Screen {
+    match section {
+        Section::Today => today(snapshot, dates),
+        Section::Inbox => inbox(snapshot, filter == 1, dates),
+        Section::Tasks => tasks(snapshot, filter, dates),
+    }
+}
+
+fn today(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
+    let today = &snapshot.today;
+    let proposal = &today.proposal;
+    let find = |id: TaskId| snapshot.tasks.iter().find(|task| task.id == id);
+    let mut rows = Vec::new();
+
+    if let Some(plan) = &today.plan {
+        let selected = plan.selected().count();
+        let done: Vec<_> = plan
+            .in_state(PlanItemState::Done)
+            .filter_map(find)
+            .filter(|task| matches!(task.state, TaskState::Completed { .. }))
+            .collect();
+        if selected + done.len() > 0 {
+            rows.push(Row::heading(strings::priorities(
+                selected,
+                DailyPlan::MAX_PRIORITIES,
+            )));
+        }
+        for task in plan.selected().filter_map(find) {
+            rows.push(Row {
+                actions: PRIORITY_ACTIONS,
+                ..task_row(task, snapshot, dates)
+            });
+        }
+        rows.extend(done.into_iter().map(|task| Row {
+            subtitle: strings::DONE.to_owned(),
+            actions: &[Action::Reopen],
+            ..task_row(task, snapshot, dates)
+        }));
+    } else if !proposal.suggestions.is_empty() {
+        rows.push(Row::heading(strings::SUGGESTIONS));
+        for suggestion in &proposal.suggestions {
+            if let Some(task) = find(suggestion.task) {
+                rows.push(suggestion_row(suggestion, task, snapshot, dates));
+            }
+        }
+    }
+
+    // Those in the plan are already in the list above.
+    let mut left_out = proposal
+        .attention
+        .iter()
+        .filter_map(|a| Some((find(a.task)?, a.left_out?)))
+        .peekable();
+    if left_out.peek().is_some() {
+        rows.push(Row::heading(strings::ATTENTION));
+    }
+    for (task, reason) in left_out {
+        let row = task_row(task, snapshot, dates);
+        let reason = match reason {
+            LeftOut::DoesNotFit => Some(strings::DOES_NOT_FIT),
+            LeftOut::NotSelected => Some(strings::NOT_SELECTED),
+            // The subtitle already says that it is waiting or postponed.
+            LeftOut::NotAvailable => None,
+        };
+        rows.push(Row {
+            subtitle: join([Some(row.subtitle), reason.map(str::to_owned)]),
+            actions: ATTENTION_ACTIONS,
+            ..row
+        });
+    }
+    Screen {
+        caption: "",
+        empty: strings::EMPTY_TODAY,
+        card: card(snapshot, dates),
+        rows,
+    }
+}
+
+fn suggestion_row(
+    suggestion: &Suggestion,
+    task: &Task,
+    snapshot: &Snapshot,
+    dates: &dyn DateText,
+) -> Row {
+    let row = task_row(task, snapshot, dates);
+    // Deadlines and importance are already in the subtitle.
+    let reason = (suggestion.rank == Rank::Other).then(|| strings::FITS_TODAY.to_owned());
+    let minutes = suggestion
+        .provisional
+        .then(|| strings::provisional_minutes(suggestion.minutes));
+    Row {
+        subtitle: join([Some(row.subtitle), minutes, reason]),
+        actions: SUGGESTION_ACTIONS,
+        ..row
+    }
+}
+
+fn card(snapshot: &Snapshot, dates: &dyn DateText) -> Option<Card> {
+    let today = &snapshot.today;
+    let proposal = &today.proposal;
+    let Some(plan) = &today.plan else {
+        if !snapshot.tasks.iter().any(|t| t.state == TaskState::Open) {
+            return None;
+        }
+        let label = if today.returning {
+            strings::RETURNING
+        } else {
+            strings::PROPOSAL
+        };
+        if proposal.suggestions.is_empty() {
+            let (title, text) = if proposal.deferred.is_empty() {
+                (strings::NOTHING_AVAILABLE, strings::NOTHING_AVAILABLE_TEXT)
+            } else {
+                (strings::NOTHING_FITS, strings::NOTHING_FITS_TEXT)
+            };
+            return Some(Card {
+                label,
+                title: title.to_owned(),
+                text: text.to_owned(),
+                buttons: vec![CardButton::Adjust],
+            });
+        }
+        let minutes = proposal.suggestions.iter().map(|s| u32::from(s.minutes));
+        let mut text = strings::proposal_text(
+            today.capacity.minutes(),
+            proposal.budget,
+            proposal.deferred.len(),
+        );
+        if today.returning {
+            text = format!("{text} {}", strings::REST_IS_SAFE);
+        }
+        return Some(Card {
+            label,
+            title: strings::proposal_title(proposal.suggestions.len(), minutes.sum()),
+            text,
+            buttons: vec![CardButton::UsePlan, CardButton::Adjust],
+        });
+    };
+
+    let next = plan
+        .selected()
+        .find_map(|id| snapshot.tasks.iter().find(|task| task.id == id));
+    let Some(task) = next else {
+        return Some(Card {
+            label: strings::PLAN_OF_TODAY,
+            title: strings::NOTHING_LEFT.to_owned(),
+            text: strings::NOTHING_LEFT_TEXT.to_owned(),
+            buttons: vec![CardButton::Adjust],
+        });
+    };
+    let content = &task.content;
+    let title = content.title.as_str();
+    let details = join([
+        content.next_action.is_some().then(|| title.to_owned()),
+        Some(facts(task, snapshot, dates)),
+    ]);
+    let over = proposal.free_minutes < 0;
+    let warning = over.then(|| strings::over_budget(-proposal.free_minutes));
+    let lines: Vec<String> = [Some(details), warning]
+        .into_iter()
+        .flatten()
+        .filter(|line| !line.is_empty())
+        .collect();
+    let act = |action| CardButton::Task(action, task.id);
+    Some(Card {
+        label: strings::NEXT_ACTION,
+        title: content.next_action.as_deref().unwrap_or(title).to_owned(),
+        text: lines.join("\n"),
+        buttons: vec![
+            act(Action::Complete),
+            act(Action::Stuck),
+            act(Action::Postpone),
+            CardButton::Adjust,
+        ],
+    })
+}
+
+fn join<const N: usize>(parts: [Option<String>; N]) -> String {
+    let parts: Vec<String> = parts
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect();
+    parts.join(" · ")
+}
+
+fn inbox(snapshot: &Snapshot, archived: bool, dates: &dyn DateText) -> Screen {
+    let (state, empty, actions): (_, _, &[Action]) = if archived {
+        (
+            InboxState::Archived,
+            strings::EMPTY_INBOX_ARCHIVED,
+            &[Action::Unarchive],
+        )
+    } else {
+        (
+            InboxState::Pending,
+            strings::EMPTY_INBOX,
+            &[Action::Convert, Action::Archive],
+        )
+    };
+    let rows = snapshot
+        .inbox
+        .iter()
+        .filter(|item| item.state == state)
+        .map(|item| Row {
+            id: Some(RowId::Item(item.id)),
+            actions,
+            title: single_line(item.text.as_str()),
+            subtitle: strings::captured_on(&dates.instant(item.created_at)),
+        })
+        .collect();
+    Screen {
+        caption: strings::INBOX_CAPTION,
+        empty,
+        card: None,
+        rows,
+    }
+}
+
+fn tasks(snapshot: &Snapshot, filter: usize, dates: &dyn DateText) -> Screen {
+    let (rows, empty) = match filter {
+        0 => (open_tasks(snapshot, dates), strings::EMPTY_TASKS_OPEN),
+        1 => {
+            let mut done: Vec<_> = snapshot
+                .tasks
+                .iter()
+                .filter_map(|task| match task.state {
+                    TaskState::Completed { at } => Some((at, task)),
+                    _ => None,
+                })
+                .collect();
+            done.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+            let rows = done.iter().map(|(at, task)| Row {
+                subtitle: strings::completed_on(&dates.instant(*at)),
+                actions: COMPLETED_ACTIONS,
+                ..task_row(task, snapshot, dates)
+            });
+            (rows.collect(), strings::EMPTY_TASKS_COMPLETED)
+        }
+        _ => {
+            let archived = snapshot
+                .tasks
+                .iter()
+                .filter(|task| matches!(task.state, TaskState::Archived { .. }));
+            let rows = archived.map(|task| Row {
+                actions: &[Action::Unarchive],
+                ..task_row(task, snapshot, dates)
+            });
+            (rows.collect(), strings::EMPTY_TASKS_ARCHIVED)
+        }
+    };
+    Screen {
+        caption: strings::TASKS_CAPTION,
+        empty,
+        card: None,
+        rows,
+    }
+}
+
+/// Earliest deadline first, then tasks without one; oldest first within each.
+fn open_tasks(snapshot: &Snapshot, dates: &dyn DateText) -> Vec<Row> {
+    let mut open: Vec<&Task> = snapshot
+        .tasks
+        .iter()
+        .filter(|task| task.state == TaskState::Open)
+        .collect();
+    open.sort_by_key(|task| {
+        let due = task.content.due.map(|due| due.date);
+        (due.is_none(), due, task.created_at, task.id)
+    });
+    let plan = snapshot.today.plan.as_ref();
+    let planned = |id| plan.is_some_and(|plan| plan.selected().any(|task| task == id));
+    open.into_iter()
+        .map(|task| {
+            let row = task_row(task, snapshot, dates);
+            if planned(task.id) {
+                Row {
+                    subtitle: join([Some(strings::IN_PLAN.to_owned()), Some(row.subtitle)]),
+                    actions: PRIORITY_ACTIONS,
+                    ..row
+                }
+            } else {
+                Row {
+                    actions: OPEN_ACTIONS,
+                    ..row
+                }
+            }
+        })
+        .collect()
+}
+
+/// Deadline, estimate and availability of a task.
+fn facts(task: &Task, snapshot: &Snapshot, dates: &dyn DateText) -> String {
+    let content = &task.content;
+    let due = content.due.map(|due| match due.days_left(snapshot.now) {
+        0 => strings::DUE_TODAY.to_owned(),
+        1 => strings::DUE_TOMORROW.to_owned(),
+        days if days < 0 => strings::was_due_on(&dates.day(&due)),
+        _ => strings::due_on(&dates.day(&due)),
+    });
+    let postponed = content
+        .not_before
+        .filter(|day| day.date > snapshot.today.date)
+        .map(|day| strings::postponed_until(&dates.day(&day)));
+    join([
+        due,
+        content.important.then(|| strings::IMPORTANT.to_owned()),
+        content.estimate.map(|e| strings::minutes(e.minutes())),
+        content.waiting_for.as_deref().map(strings::waiting_for),
+        postponed,
+    ])
+}
+
+/// A row without actions: each list adds its own.
+fn task_row(task: &Task, snapshot: &Snapshot, dates: &dyn DateText) -> Row {
+    let step = task.content.next_action.as_deref();
+    Row {
+        id: Some(RowId::Task(task.id)),
+        title: task.content.title.as_str().to_owned(),
+        subtitle: join([
+            Some(facts(task, snapshot, dates)),
+            step.map(strings::first_step),
+        ]),
+        actions: &[],
+    }
+}
+
+fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Proposed title and notes for a captured text. Long or multi-line captures
+/// keep everything in the notes, so converting never truncates them.
+pub fn conversion_proposal(text: &str) -> (String, String) {
+    let text = text.trim();
+    let first = text.lines().next().unwrap_or_default().trim();
+    if first == text && text.chars().count() <= Title::MAX_CHARS {
+        return (text.to_owned(), String::new());
+    }
+    let title = first.chars().take(Title::MAX_CHARS).collect();
+    (title, text.to_owned())
+}
+
+/// Text left in the capture field once `saved` is committed: whatever was
+/// typed while it was being written.
+pub fn remaining_draft(current: &str, saved: &str) -> String {
+    current.strip_prefix(saved).unwrap_or(current).to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, NaiveDate, TimeZone, Utc};
+    use ritmo_app::Today;
+    use ritmo_core::{
+        Capacity, CapturedText, Estimate, PlanMode, PlanningInput, TaskDraft, propose,
+    };
+
+    struct Iso;
+    impl DateText for Iso {
+        fn day(&self, due: &LocalDay) -> String {
+            due.date.to_string()
+        }
+        fn instant(&self, at: Timestamp) -> String {
+            at.date_naive().to_string()
+        }
+    }
+
+    fn now() -> Timestamp {
+        Utc.with_ymd_and_hms(2026, 12, 28, 10, 0, 0).unwrap()
+    }
+
+    fn task(title: &str, due_in: Option<i64>, age: i64) -> Task {
+        let draft = TaskDraft {
+            due: due_in.map(|days| LocalDay {
+                date: NaiveDate::from_ymd_opt(2026, 12, 28).unwrap() + Duration::days(days),
+                timezone: chrono_tz::Europe::Madrid,
+            }),
+            ..TaskDraft::titled(Title::new(title).unwrap())
+        };
+        Task::create(TaskId::random(), draft, now() - Duration::minutes(age))
+    }
+
+    fn snapshot(tasks: Vec<Task>, inbox: Vec<InboxItem>) -> Snapshot {
+        planned(tasks, inbox, None)
+    }
+
+    fn planned(tasks: Vec<Task>, inbox: Vec<InboxItem>, plan: Option<DailyPlan>) -> Snapshot {
+        let capacity = Capacity::from_minutes(60).unwrap();
+        let kept: Vec<TaskId> = plan.iter().flat_map(DailyPlan::selected).collect();
+        let proposal = propose(&PlanningInput {
+            now: now(),
+            timezone: chrono_tz::Europe::Madrid,
+            capacity,
+            mode: PlanMode::Normal,
+            tasks: &tasks,
+            kept: &kept,
+            excluded: &[],
+            suggest: plan.is_none(),
+        });
+        Snapshot {
+            now: now(),
+            inbox,
+            tasks,
+            today: Today {
+                date: now().date_naive(),
+                timezone: chrono_tz::Europe::Madrid,
+                capacity,
+                mode: PlanMode::Normal,
+                plan,
+                proposal,
+                returning: false,
+            },
+            undo: None,
+        }
+    }
+
+    fn plan(tasks: &[TaskId]) -> DailyPlan {
+        let mut plan = DailyPlan {
+            date: now().date_naive(),
+            timezone: chrono_tz::Europe::Madrid,
+            mode: PlanMode::Normal,
+            capacity: Capacity::from_minutes(60).unwrap(),
+            items: vec![],
+            updated_at: now(),
+            revision: 1,
+        };
+        for task in tasks {
+            plan.add(*task).unwrap();
+        }
+        plan
+    }
+
+    fn titles(screen: &Screen) -> Vec<&str> {
+        screen.rows.iter().map(|row| row.title.as_str()).collect()
+    }
+
+    #[test]
+    fn open_tasks_are_ordered_by_deadline_then_age() {
+        let done = task("hecha", Some(0), 9).complete(now()).unwrap();
+        let tasks = vec![
+            task("nueva", None, 1),
+            task("vieja", None, 5),
+            task("mañana", Some(1), 1),
+            task("vencida", Some(-2), 1),
+            done,
+        ];
+        let screen = screen(&snapshot(tasks, vec![]), Section::Tasks, 0, &Iso);
+        assert_eq!(titles(&screen), ["vencida", "mañana", "vieja", "nueva"]);
+        assert_eq!(screen.rows[0].subtitle, "venció el 2026-12-26");
+        assert_eq!(screen.rows[1].subtitle, "vence mañana");
+        assert_eq!(screen.rows[2].subtitle, "");
+    }
+
+    #[test]
+    fn subtitle_joins_the_facts_and_the_first_step() {
+        let mut t = task("a", Some(0), 0);
+        t.content.estimate = Some(Estimate::from_minutes(10).unwrap());
+        t.content.next_action = Some("Abrir".into());
+        t.content.important = true;
+        let snapshot = snapshot(vec![t], vec![]);
+        assert_eq!(
+            task_row(&snapshot.tasks[0], &snapshot, &Iso).subtitle,
+            "vence hoy · importante · 10 min · Primer paso: Abrir"
+        );
+    }
+
+    #[test]
+    fn without_a_plan_today_shows_a_proposal_with_its_reasons() {
+        let mut long = task("larga", Some(0), 1);
+        long.content.estimate = Some(Estimate::from_minutes(300).unwrap());
+        let tasks = vec![task("suelta", None, 1), task("vencida", Some(-1), 1), long];
+        let screen = screen(&snapshot(tasks, vec![]), Section::Today, 0, &Iso);
+        assert_eq!(
+            titles(&screen),
+            [
+                strings::SUGGESTIONS,
+                "vencida",
+                "suelta",
+                strings::ATTENTION,
+                "larga"
+            ]
+        );
+        assert_eq!(screen.rows[0].id, None);
+        assert_eq!(screen.rows[2].subtitle, "15 min provisionales · cabe hoy");
+        assert_eq!(
+            screen.rows[4].subtitle,
+            "vence hoy · 300 min · no cabe en el tiempo de hoy"
+        );
+        let card = screen.card.unwrap();
+        assert_eq!(card.title, "2 tareas · 30 min");
+        assert_eq!(card.buttons, [CardButton::UsePlan, CardButton::Adjust]);
+    }
+
+    #[test]
+    fn with_a_plan_there_is_one_next_action() {
+        let mut first = task("Pagar", None, 1);
+        first.content.next_action = Some("Abrir la factura".into());
+        let second = task("Escribir", None, 1);
+        let overdue = task("vencida", Some(-1), 1);
+        let plan = plan(&[first.id, second.id]);
+        let id = first.id;
+        let snapshot = planned(vec![second, first, overdue], vec![], Some(plan));
+        let screen = screen(&snapshot, Section::Today, 0, &Iso);
+        let card = screen.card.clone().unwrap();
+        assert_eq!(
+            (card.label, card.title.as_str(), card.text.as_str()),
+            (strings::NEXT_ACTION, "Abrir la factura", "Pagar")
+        );
+        assert!(
+            card.buttons
+                .contains(&CardButton::Task(Action::Complete, id))
+        );
+        assert_eq!(
+            titles(&screen),
+            [
+                "Tus prioridades (2 de 3)",
+                "Pagar",
+                "Escribir",
+                strings::ATTENTION,
+                "vencida"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_today_has_no_card() {
+        let screen = screen(&snapshot(vec![], vec![]), Section::Today, 0, &Iso);
+        assert!(screen.card.is_none() && screen.rows.is_empty());
+    }
+
+    #[test]
+    fn a_finished_plan_does_not_ask_for_more() {
+        let done = task("a", None, 1);
+        let mut plan = plan(&[done.id]);
+        plan.mark(done.id, PlanItemState::Done);
+        let done = done.complete(now()).unwrap();
+        let screen = screen(
+            &planned(vec![done], vec![], Some(plan)),
+            Section::Today,
+            0,
+            &Iso,
+        );
+        assert_eq!(screen.card.unwrap().title, strings::NOTHING_LEFT);
+        assert_eq!(screen.rows[1].subtitle, strings::DONE);
+    }
+
+    #[test]
+    fn every_record_is_reachable_from_some_filter() {
+        let open = task("abierta", None, 0);
+        let done = task("hecha", None, 0).complete(now()).unwrap();
+        let archived = task("archivada", None, 0).archive(now()).unwrap();
+        let snapshot = snapshot(vec![open, done, archived], vec![]);
+        let shown: Vec<_> = (0..Section::Tasks.filters().len())
+            .map(|f| titles(&screen(&snapshot, Section::Tasks, f, &Iso)).join(","))
+            .collect();
+        assert_eq!(shown, ["abierta", "hecha", "archivada"]);
+    }
+
+    #[test]
+    fn inbox_counts_and_lists_only_pending_entries() {
+        let text = CapturedText::new("a\n  b").unwrap();
+        let item = InboxItem::capture(InboxItemId::random(), text, now());
+        let archived = InboxItem {
+            id: InboxItemId::random(),
+            ..item.clone()
+        }
+        .archive(now())
+        .unwrap();
+        let snapshot = snapshot(vec![], vec![item, archived]);
+        assert_eq!(pending_count(&snapshot), 1);
+        let pending = screen(&snapshot, Section::Inbox, 0, &Iso);
+        assert_eq!(titles(&pending), ["a b"]);
+        assert_eq!(screen(&snapshot, Section::Inbox, 1, &Iso).rows.len(), 1);
+    }
+
+    #[test]
+    fn long_captures_are_never_truncated_by_the_proposal() {
+        assert_eq!(
+            conversion_proposal(" Pagar "),
+            ("Pagar".into(), String::new())
+        );
+        let two_lines = "Pagar\nla luz";
+        assert_eq!(
+            conversion_proposal(two_lines),
+            ("Pagar".into(), two_lines.into())
+        );
+        let long = "ñ".repeat(Title::MAX_CHARS + 1);
+        let (title, notes) = conversion_proposal(&long);
+        assert!(Title::new(&title).is_ok());
+        assert_eq!(notes, long);
+    }
+
+    #[test]
+    fn typing_during_a_save_is_kept() {
+        assert_eq!(remaining_draft("uno", "uno"), "");
+        assert_eq!(remaining_draft("uno dos", "uno"), " dos");
+        assert_eq!(remaining_draft("otra cosa", "uno"), "otra cosa");
+    }
+}

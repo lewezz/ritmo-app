@@ -1,0 +1,16 @@
+[package]
+name = "ritmo-core"
+description = "Domain types and rules. No persistence, network, Apple or UI dependencies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+chrono-tz.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

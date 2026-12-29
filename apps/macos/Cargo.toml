@@ -1,0 +1,89 @@
+[package]
+name = "ritmo-macos"
+description = "Native AppKit front end for Ritmo."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ritmo"
+path = "src/main.rs"
+
+[features]
+# Drives the real window from inside the process. Only for scripts/smoke.sh.
+smoke = []
+
+[dependencies]
+chrono.workspace = true
+chrono-tz.workspace = true
+ritmo-app.workspace = true
+ritmo-core.workspace = true
+ritmo-storage.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+objc2 = "0.6.5"
+# Without the default features, which link CloudKit and other unused frameworks.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-core-foundation",
+    "NSAccessibility",
+    "NSAccessibilityProtocols",
+    "NSActionCell",
+    "NSAlert",
+    "NSAppearance",
+    "NSApplication",
+    "NSBitmapImageRep",
+    "NSBox",
+    "NSButton",
+    "NSButtonCell",
+    "NSCell",
+    "NSColor",
+    "NSControl",
+    "NSDatePicker",
+    "NSDatePickerCell",
+    "NSEvent",
+    "NSFont",
+    "NSFontDescriptor",
+    "NSGraphics",
+    "NSGraphicsContext",
+    "NSGridView",
+    "NSImage",
+    "NSImageRep",
+    "NSImageView",
+    "NSLayoutAnchor",
+    "NSLayoutConstraint",
+    "NSLayoutGuide",
+    "NSMenu",
+    "NSMenuItem",
+    "NSPanel",
+    "NSParagraphStyle",
+    "NSPopUpButton",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScrollView",
+    "NSSegmentedControl",
+    "NSSplitView",
+    "NSSplitViewController",
+    "NSSplitViewItem",
+    "NSStackView",
+    "NSTableCellView",
+    "NSTableColumn",
+    "NSTableHeaderView",
+    "NSTableView",
+    "NSText",
+    "NSTextField",
+    "NSTextView",
+    "NSUserInterfaceItemIdentification",
+    "NSUserInterfaceLayout",
+    "NSView",
+    "NSViewController",
+    "NSWindow",
+] }
+objc2-foundation = "0.3.2"
+
+[lints]
+workspace = true

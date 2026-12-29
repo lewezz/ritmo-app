@@ -1,0 +1,3 @@
+[env]
+# Minimum supported system. Also read by the C compiler that builds SQLite.
+MACOSX_DEPLOYMENT_TARGET = "14.0"

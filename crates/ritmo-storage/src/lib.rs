@@ -1,0 +1,415 @@
+//! SQLite implementation of the storage port.
+#![forbid(unsafe_code)]
+
+mod migrations;
+mod rows;
+
+use std::path::Path;
+use std::time::Duration;
+
+use chrono::NaiveDate;
+use ritmo_app::{PlanChange, Repository, RepositoryError};
+use ritmo_core::{Capacity, DailyPlan, InboxItem, InboxItemId, Revision, Task, TaskId};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+
+use rows::{RawItem, RawPlan, RawPlanItem, RawTask};
+
+type Result<T> = std::result::Result<T, RepositoryError>;
+
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const CAPTURE_DRAFT: &str = "capture_draft";
+const LAST_USE: &str = "last_meaningful_use";
+
+pub(crate) fn storage_error(error: rusqlite::Error) -> RepositoryError {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    match error.sqlite_error_code() {
+        Some(DatabaseCorrupt | NotADatabase) => RepositoryError::Corrupt(error.to_string()),
+        _ => RepositoryError::Storage(Box::new(error)),
+    }
+}
+
+/// Single connection to the local database. Meant to be owned by one thread.
+pub struct SqliteRepository {
+    connection: Connection,
+}
+
+impl SqliteRepository {
+    /// Opens the database, creating it or migrating it if needed.
+    /// The parent directory must exist.
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::prepare(Connection::open(path).map_err(storage_error)?)
+    }
+
+    fn prepare(mut connection: Connection) -> Result<Self> {
+        connection
+            .busy_timeout(BUSY_TIMEOUT)
+            .map_err(storage_error)?;
+        // Before WAL, which writes to the file: a foreign database stays untouched.
+        migrations::migrate(&mut connection)?;
+        connection
+            .execute_batch(
+                "PRAGMA foreign_keys = ON;
+                 PRAGMA journal_mode = WAL;
+                 PRAGMA synchronous = FULL;",
+            )
+            .map_err(storage_error)?;
+        Ok(Self { connection })
+    }
+
+    fn setting(&self, key: &str) -> Result<Option<String>> {
+        self.connection
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(storage_error)
+    }
+
+    fn set_setting(&mut self, key: &str, value: &str) -> Result<()> {
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                [key, value],
+            )
+            .map_err(storage_error)
+            .map(drop)
+        })
+    }
+
+    fn write<T>(&mut self, work: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        // Dropping the transaction on an early return rolls it back.
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let value = work(&tx)?;
+        tx.commit().map_err(storage_error)?;
+        Ok(value)
+    }
+}
+
+fn exactly_one(changed: usize) -> Result<()> {
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err(RepositoryError::Conflict)
+    }
+}
+
+fn insert_task(tx: &Transaction<'_>, task: &Task) -> Result<()> {
+    let raw = RawTask::from(task);
+    tx.execute(
+        "INSERT INTO tasks (id, title, next_action, details, state, completed_at,
+             estimate_minutes, due_date, due_timezone, created_at, updated_at, revision,
+             important, not_before_date, not_before_timezone, waiting_for)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        params![
+            raw.id,
+            raw.title,
+            raw.next_action,
+            raw.details,
+            raw.state,
+            raw.completed_at,
+            raw.estimate_minutes,
+            raw.due_date,
+            raw.due_timezone,
+            raw.created_at,
+            raw.updated_at,
+            raw.revision,
+            raw.important,
+            raw.not_before_date,
+            raw.not_before_timezone,
+            raw.waiting_for
+        ],
+    )
+    .map_err(storage_error)
+    .map(drop)
+}
+
+fn change_plan(tx: &Transaction<'_>, change: &PlanChange) -> Result<()> {
+    let date = change.date.to_string();
+    let stored: Option<Revision> = tx
+        .query_row(
+            "SELECT revision FROM daily_plans WHERE local_date = ?1",
+            [&date],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage_error)?;
+    if stored != change.expected {
+        return Err(RepositoryError::Conflict);
+    }
+    tx.execute(
+        "DELETE FROM daily_plan_items WHERE local_date = ?1",
+        [&date],
+    )
+    .map_err(storage_error)?;
+    let Some(plan) = &change.plan else {
+        return tx
+            .execute("DELETE FROM daily_plans WHERE local_date = ?1", [&date])
+            .map_err(storage_error)
+            .map(drop);
+    };
+    let raw = RawPlan::from(plan);
+    tx.execute(
+        "INSERT INTO daily_plans
+             (local_date, timezone, mode, capacity_minutes, updated_at, revision)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (local_date) DO UPDATE SET timezone = excluded.timezone,
+             mode = excluded.mode, capacity_minutes = excluded.capacity_minutes,
+             updated_at = excluded.updated_at, revision = excluded.revision",
+        params![
+            raw.local_date,
+            raw.timezone,
+            raw.mode,
+            raw.capacity_minutes,
+            raw.updated_at,
+            raw.revision
+        ],
+    )
+    .map_err(storage_error)?;
+    for (position, item) in (0_i64..).zip(&plan.items) {
+        let raw = RawPlanItem::from(item);
+        tx.execute(
+            "INSERT INTO daily_plan_items (local_date, task_id, position, state, manual)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![date, raw.task_id, position, raw.state, raw.manual],
+        )
+        .map_err(storage_error)?;
+    }
+    Ok(())
+}
+
+fn update_item(tx: &Transaction<'_>, item: &InboxItem, expected: Revision) -> Result<()> {
+    let raw = RawItem::from(item);
+    let changed = tx
+        .execute(
+            "UPDATE inbox_items SET raw_text = ?2, state = ?3, task_id = ?4,
+                 updated_at = ?5, revision = ?6
+             WHERE id = ?1 AND revision = ?7",
+            params![
+                raw.id,
+                raw.raw_text,
+                raw.state,
+                raw.task_id,
+                raw.updated_at,
+                raw.revision,
+                expected
+            ],
+        )
+        .map_err(storage_error)?;
+    exactly_one(changed)
+}
+
+impl Repository for SqliteRepository {
+    fn inbox_items(&self) -> Result<Vec<InboxItem>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT * FROM inbox_items ORDER BY created_at, id")
+            .map_err(storage_error)?;
+        let rows = statement
+            .query_map([], RawItem::read)
+            .map_err(storage_error)?;
+        rows.map(|row| row.map_err(storage_error)?.try_into())
+            .collect()
+    }
+
+    fn inbox_item(&self, id: InboxItemId) -> Result<Option<InboxItem>> {
+        self.connection
+            .query_row(
+                "SELECT * FROM inbox_items WHERE id = ?1",
+                [id.to_string()],
+                RawItem::read,
+            )
+            .optional()
+            .map_err(storage_error)?
+            .map(TryInto::try_into)
+            .transpose()
+    }
+
+    fn insert_inbox_item(&mut self, item: &InboxItem) -> Result<()> {
+        let raw = RawItem::from(item);
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO inbox_items
+                     (id, raw_text, state, task_id, created_at, updated_at, revision)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    raw.id,
+                    raw.raw_text,
+                    raw.state,
+                    raw.task_id,
+                    raw.created_at,
+                    raw.updated_at,
+                    raw.revision
+                ],
+            )
+            .map_err(storage_error)
+            .map(drop)
+        })
+    }
+
+    fn update_inbox_item(&mut self, item: &InboxItem, expected: Revision) -> Result<()> {
+        self.write(|tx| update_item(tx, item, expected))
+    }
+
+    fn tasks(&self) -> Result<Vec<Task>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT * FROM tasks ORDER BY created_at, id")
+            .map_err(storage_error)?;
+        let rows = statement
+            .query_map([], RawTask::read)
+            .map_err(storage_error)?;
+        rows.map(|row| row.map_err(storage_error)?.try_into())
+            .collect()
+    }
+
+    fn task(&self, id: TaskId) -> Result<Option<Task>> {
+        self.connection
+            .query_row(
+                "SELECT * FROM tasks WHERE id = ?1",
+                [id.to_string()],
+                RawTask::read,
+            )
+            .optional()
+            .map_err(storage_error)?
+            .map(TryInto::try_into)
+            .transpose()
+    }
+
+    fn insert_task(&mut self, task: &Task) -> Result<()> {
+        self.write(|tx| insert_task(tx, task))
+    }
+
+    fn update_task(
+        &mut self,
+        task: &Task,
+        expected: Revision,
+        plan: Option<&PlanChange>,
+    ) -> Result<()> {
+        let raw = RawTask::from(task);
+        self.write(|tx| {
+            let changed = tx
+                .execute(
+                    "UPDATE tasks SET title = ?2, next_action = ?3, details = ?4, state = ?5,
+                         completed_at = ?6, estimate_minutes = ?7, due_date = ?8,
+                         due_timezone = ?9, updated_at = ?10, revision = ?11, important = ?13,
+                         not_before_date = ?14, not_before_timezone = ?15, waiting_for = ?16
+                     WHERE id = ?1 AND revision = ?12",
+                    params![
+                        raw.id,
+                        raw.title,
+                        raw.next_action,
+                        raw.details,
+                        raw.state,
+                        raw.completed_at,
+                        raw.estimate_minutes,
+                        raw.due_date,
+                        raw.due_timezone,
+                        raw.updated_at,
+                        raw.revision,
+                        expected,
+                        raw.important,
+                        raw.not_before_date,
+                        raw.not_before_timezone,
+                        raw.waiting_for
+                    ],
+                )
+                .map_err(storage_error)?;
+            exactly_one(changed)?;
+            plan.map_or(Ok(()), |change| change_plan(tx, change))
+        })
+    }
+
+    fn convert(&mut self, item: &InboxItem, expected: Revision, task: &Task) -> Result<()> {
+        self.write(|tx| {
+            insert_task(tx, task)?;
+            update_item(tx, item, expected)
+        })
+    }
+
+    fn revert_conversion(
+        &mut self,
+        item: &InboxItem,
+        expected_item: Revision,
+        task: TaskId,
+        expected_task: Revision,
+    ) -> Result<()> {
+        self.write(|tx| {
+            update_item(tx, item, expected_item)?;
+            let deleted = tx
+                .execute(
+                    "DELETE FROM tasks WHERE id = ?1 AND revision = ?2",
+                    params![task.to_string(), expected_task],
+                )
+                .map_err(storage_error)?;
+            exactly_one(deleted)
+        })
+    }
+
+    fn plan(&self, date: NaiveDate) -> Result<Option<DailyPlan>> {
+        let key = date.to_string();
+        let plan = self
+            .connection
+            .query_row(
+                "SELECT * FROM daily_plans WHERE local_date = ?1",
+                [&key],
+                RawPlan::read,
+            )
+            .optional()
+            .map_err(storage_error)?;
+        let Some(plan) = plan else { return Ok(None) };
+        let mut statement = self
+            .connection
+            .prepare_cached(
+                "SELECT * FROM daily_plan_items WHERE local_date = ?1 ORDER BY position",
+            )
+            .map_err(storage_error)?;
+        let items = statement
+            .query_map([&key], RawPlanItem::read)
+            .and_then(Iterator::collect)
+            .map_err(storage_error)?;
+        plan.with_items(items).map(Some)
+    }
+
+    fn change_plan(&mut self, change: &PlanChange) -> Result<()> {
+        self.write(|tx| change_plan(tx, change))
+    }
+
+    fn last_capacity(&self) -> Result<Option<Capacity>> {
+        let minutes: Option<u32> = self
+            .connection
+            .query_row(
+                "SELECT capacity_minutes FROM daily_plans ORDER BY local_date DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        minutes
+            .map(Capacity::from_minutes)
+            .transpose()
+            .map_err(|e| RepositoryError::Corrupt(e.to_string()))
+    }
+
+    fn last_use(&self) -> Result<Option<NaiveDate>> {
+        self.setting(LAST_USE)?
+            .map(|text| text.parse())
+            .transpose()
+            .map_err(|e| RepositoryError::Corrupt(format!("{LAST_USE}: {e}")))
+    }
+
+    fn set_last_use(&mut self, date: NaiveDate) -> Result<()> {
+        self.set_setting(LAST_USE, &date.to_string())
+    }
+
+    fn capture_draft(&self) -> Result<String> {
+        Ok(self.setting(CAPTURE_DRAFT)?.unwrap_or_default())
+    }
+
+    fn set_capture_draft(&mut self, text: &str) -> Result<()> {
+        self.set_setting(CAPTURE_DRAFT, text)
+    }
+}

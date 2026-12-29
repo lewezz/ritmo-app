@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 use ritmo_app::{
     AppError, Command, Event, RepositoryError, Ritmo, Snapshot, SystemClock, UndoKind, Worker,
 };
 use ritmo_core::{
-    DomainError, Estimate, InboxItemId, InboxState, LocalDay, TaskDraft, TaskId, TaskState, Title,
+    DomainError, Due, Estimate, InboxItemId, InboxState, LocalDay, TaskDraft, TaskId, TaskState,
+    Title,
 };
 use ritmo_storage::SqliteRepository;
 use tempfile::TempDir;
@@ -73,9 +74,12 @@ fn m1_acceptance_flow_survives_restarts() {
         next_action: Some("Open the bill".into()),
         details: "Line 1\nLine 2".into(),
         estimate: Some(Estimate::from_minutes(10).unwrap()),
-        due: Some(LocalDay {
-            date: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
-            timezone: chrono_tz::Europe::Madrid,
+        due: Some(Due {
+            day: LocalDay {
+                date: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                timezone: chrono_tz::Europe::Madrid,
+            },
+            time: NaiveTime::from_hms_opt(18, 30, 0),
         }),
         ..draft("Pay the bill")
     };

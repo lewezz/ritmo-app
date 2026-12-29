@@ -142,11 +142,15 @@ fn type_text(window: &NSWindow, text: &str) {
 
 /// Presses a menu shortcut. False if no enabled item took it.
 fn shortcut(c: &Controller, text: &str) -> bool {
+    shortcut_with(c, text, NSEventModifierFlags::empty())
+}
+
+fn shortcut_with(c: &Controller, text: &str, extra: NSEventModifierFlags) -> bool {
     let app = NSApplication::sharedApplication(objc2::MainThreadOnly::mtm(c));
     let (Some(ui), Some(menu)) = (c.ui(), app.mainMenu()) else {
         return false;
     };
-    key(&ui.window, text, NSEventModifierFlags::Command)
+    key(&ui.window, text, NSEventModifierFlags::Command | extra)
         .is_some_and(|event| menu.performKeyEquivalent(&event))
 }
 
@@ -156,6 +160,42 @@ fn select_first(c: &Controller) -> bool {
     ui.list
         .selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(0), false);
     ui.list.selectedRow() == 0
+}
+
+/// Fills the open event form, with times of today, and presses Save.
+fn save_event(c: &Controller, title: Option<&str>, from: (u32, u32), to: (u32, u32)) -> bool {
+    let Some(sheet) = c.sheet() else { return false };
+    let Sheet::Event(e) = &*sheet else {
+        return false;
+    };
+    let zone = crate::system::timezone();
+    let today = chrono::Utc::now().with_timezone(&zone).date_naive();
+    let at = |(hour, minute)| {
+        let time = chrono::NaiveTime::from_hms_opt(hour, minute, 0).unwrap_or_default();
+        ritmo_core::local_instant(today, time, zone)
+    };
+    if let Some(title) = title {
+        e.title.setStringValue(&NSString::from_str(title));
+    }
+    e.set_span(at(from), at(to));
+    // SAFETY: a nil sender is valid for performClick.
+    unsafe { e.frame.save.performClick(None) };
+    true
+}
+
+fn caption(c: &Controller) -> String {
+    c.ui()
+        .map(|ui| ui.caption.stringValue().to_string())
+        .unwrap_or_default()
+}
+
+fn choose_filter(c: &Controller, index: isize) {
+    let Some(ui) = c.ui() else { return };
+    ui.filter.setSelectedSegment(index);
+    // SAFETY: the control sends its own action to its own target.
+    let _: bool = unsafe {
+        msg_send![&*ui.filter, sendAction: ui.filter.action(), to: ui.filter.target().as_deref()]
+    };
 }
 
 fn has_plan(c: &Controller) -> bool {
@@ -382,6 +422,37 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
                 .is_some_and(|event| window.performKeyEquivalent(&event))
                 && c.sheet().is_none()
         }),
+        step("⌘B reserves time for it", |c| {
+            shortcut(c, "b") && c.sheet().is_some()
+        }),
+        shoot(&output, "8-reserve"),
+        step("save the block", |c| save_event(c, None, (15, 0), (15, 30))),
+        step("the block belongs to the task", |c| {
+            c.sheet().is_none()
+                && c.snapshot().is_some_and(|s| {
+                    s.events.len() == 1 && s.events[0].task() == Some(s.tasks[0].id)
+                })
+        }),
+        step("⌘K again, with work hours", |c| {
+            if !shortcut(c, "k") {
+                return false;
+            }
+            let Some(sheet) = c.sheet() else { return false };
+            let Sheet::Adjust(a) = &*sheet else {
+                return false;
+            };
+            a.set_hours(0, 24 * 60);
+            // SAFETY: a nil sender is valid for performClick.
+            unsafe { a.frame.save.performClick(None) };
+            true
+        }),
+        step("the plan knows how much is free", |c| {
+            c.sheet().is_none()
+                && c.snapshot().is_some_and(|s| {
+                    s.today.hours.is_some() && s.today.proposal.open_minutes.is_some()
+                })
+        }),
+        shoot(&output, "9-today-hours"),
         step("⌘D completes it", |c| shortcut(c, "d")),
         step("completed, in the plan too", |c| {
             task_is(c, |s| matches!(s, TaskState::Completed { .. }))
@@ -389,12 +460,7 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
         }),
         step("⌘3 and the Done filter", |c| {
             shortcut(c, "3");
-            let Some(ui) = c.ui() else { return false };
-            ui.filter.setSelectedSegment(1);
-            // SAFETY: the control sends its own action to its own target.
-            let _: bool = unsafe {
-                msg_send![&*ui.filter, sendAction: ui.filter.action(), to: ui.filter.target().as_deref()]
-            };
+            choose_filter(c, 1);
             row_titles(c) == ["Pay the bill"]
         }),
         step("⌘R reopens it", |c| select_first(c) && shortcut(c, "r")),
@@ -402,6 +468,71 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
         step("⌘Z undoes the reopening", |c| shortcut(c, "z")),
         step("completed again", |c| {
             task_is(c, |s| matches!(s, TaskState::Completed { .. }))
+        }),
+        step("⌘4 opens the agenda", |c| {
+            shortcut(c, "4");
+            row_titles(c) == ["Pay the bill"] && !caption(c).is_empty()
+        }),
+        step("⌥⌘N creates an appointment", |c| {
+            shortcut_with(c, "n", NSEventModifierFlags::Option) && c.sheet().is_some()
+        }),
+        step("an end before the start is rejected", |c| {
+            save_event(c, Some("Dentist"), (13, 0), (12, 0))
+                && c.sheet().is_some()
+                && c.snapshot().is_some_and(|s| s.events.len() == 1)
+        }),
+        shoot(&output, "10-event-error"),
+        step("fix it and save", |c| save_event(c, None, (12, 0), (13, 0))),
+        step("listed by time", |c| {
+            c.sheet().is_none() && row_titles(c) == ["Dentist", "Pay the bill"]
+        }),
+        step("capture an appointment", |c| {
+            let Some(ui) = c.ui() else { return false };
+            shortcut(c, "n");
+            type_text(&ui.window, "Call Íñigo");
+            type_text(&ui.window, "\r");
+            true
+        }),
+        step("⇧⌘T converts it", |c| {
+            shortcut(c, "2");
+            row_titles(c) == ["Call Íñigo"]
+                && select_first(c)
+                && shortcut_with(c, "T", NSEventModifierFlags::Shift)
+                && c.sheet().is_some()
+        }),
+        shoot(&output, "11-event-convert"),
+        step("save it over the other one", |c| {
+            save_event(c, None, (12, 30), (13, 30))
+        }),
+        step("the inbox is empty and the overlap is shown", |c| {
+            if c.sheet().is_some() || !row_titles(c).is_empty() {
+                return false;
+            }
+            shortcut(c, "4");
+            let rows = c.screen().map(|s| s.rows.clone()).unwrap_or_default();
+            rows.len() == 3 && rows[0].subtitle.ends_with(&strings::overlaps("Call Íñigo"))
+        }),
+        shoot(&output, "12-agenda-day"),
+        step("⌥⌘→ and ⌥⌘T move through the dates", |c| {
+            let today = caption(c);
+            let next = shortcut_with(c, "\u{f703}", NSEventModifierFlags::Option);
+            let moved = caption(c) != today && row_titles(c).is_empty();
+            let back = shortcut_with(c, "t", NSEventModifierFlags::Option);
+            next && moved && back && caption(c) == today
+        }),
+        step("the week has headings", |c| {
+            choose_filter(c, 1);
+            row_titles(c).len() == 4
+        }),
+        shoot(&output, "13-agenda-week"),
+        // Undoing asks for the key window, and someone may be using the Mac.
+        step("the window has the keyboard", |c| {
+            let Some(ui) = c.ui() else { return false };
+            if !ui.window.isKeyWindow() {
+                NSApplication::sharedApplication(objc2::MainThreadOnly::mtm(c)).activate();
+                ui.window.makeKeyAndOrderFront(None);
+            }
+            ui.window.isKeyWindow()
         }),
         step(
             "⌘N focuses capture; ⌘Z undoes typing, not the task",
@@ -437,9 +568,16 @@ fn read_steps(output: PathBuf) -> Vec<Step> {
         step("task and original text survived the kill", |c| {
             let Some(s) = c.snapshot() else { return false };
             task_is(c, |s| matches!(s, TaskState::Completed { .. }))
-                && s.inbox.len() == 1
+                && s.inbox.len() == 2
                 && s.inbox[0].text.as_str() == TEXT
                 && s.inbox[0].state == InboxState::ConvertedToTask(s.tasks[0].id)
+        }),
+        step("the agenda survived the kill", |c| {
+            c.snapshot().is_some_and(|s| {
+                let titles: Vec<_> = s.events.iter().map(|e| e.content.title.as_str()).collect();
+                titles == ["Dentist", "Call Íñigo", "Pay the bill"]
+                    && s.inbox[1].state == InboxState::ConvertedToEvent(s.events[1].id)
+            })
         }),
         appearance(true),
         step("⌘3 opens Tasks", |c| shortcut(c, "3")),
@@ -450,7 +588,7 @@ fn read_steps(output: PathBuf) -> Vec<Step> {
             NSApplication::sharedApplication(objc2::MainThreadOnly::mtm(c)).terminate(None);
             c.sheet().is_some()
         }),
-        shoot(&output, "8-editor-dark"),
+        shoot(&output, "14-editor-dark"),
         step("save it", |c| {
             let Some(sheet) = c.sheet() else { return false };
             let Sheet::Task(e) = &*sheet else {
@@ -464,7 +602,9 @@ fn read_steps(output: PathBuf) -> Vec<Step> {
         step("listed", |c| {
             row_titles(c) == ["Write to Ana"] && select_first(c)
         }),
-        shoot(&output, "9-tasks-dark"),
+        shoot(&output, "15-tasks-dark"),
+        step("⌘4 in the dark", |c| shortcut(c, "4")),
+        shoot(&output, "15-agenda-dark"),
     ]
 }
 
@@ -482,6 +622,6 @@ fn fail_steps(output: PathBuf) -> Vec<Step> {
         step("reported as not saved, and the text is kept", |c| {
             status(c).starts_with(strings::NOT_SAVED) && field(c) == TEXT
         }),
-        shoot(&output, "10-failure"),
+        shoot(&output, "16-failure"),
     ]
 }

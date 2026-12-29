@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use block2::RcBlock;
-use dispatch2::DispatchQueue;
+use chrono::{Duration, NaiveDate, NaiveTime};
+use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -21,17 +22,20 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSIndexSet, NSInteger, NSNotification, NSObject, NSString, NSUndoManager};
 use ritmo_app::{AppError, Command, Event, RepositoryError, Snapshot, SystemClock, Worker};
-use ritmo_core::LocalDay;
+use ritmo_core::{LocalDay, TimeSpan, Timestamp, local_instant};
 use ritmo_storage::SqliteRepository;
 
 use crate::editor::Editor;
-use crate::presenter::{self, Action, CardButton, RowId, Screen, Section};
+use crate::event_editor::EventEditor;
+use crate::presenter::{self, Action, CardButton, RowId, Screen, Section, View};
 use crate::sheet::{Adjust, Sheet, Stuck};
 use crate::system::{self, SystemDates};
 use crate::window::{self, MainWindow};
 use crate::{menu, strings};
 
 const DATABASE: &str = "ritmo.sqlite3";
+/// How often the time and the date are looked at while the app is open.
+const CLOCK_TICK: std::time::Duration = std::time::Duration::from_secs(60);
 
 thread_local! {
     /// Set once on the main thread. Keeps the controller alive for the whole
@@ -47,6 +51,8 @@ pub struct Ivars {
     screen: RefCell<Option<Rc<Screen>>>,
     section: Cell<Section>,
     filters: [Cell<usize>; Section::ALL.len()],
+    /// First date shown in the agenda. `None` follows the current one.
+    agenda_day: Cell<Option<NaiveDate>>,
     sheet: RefCell<Option<Rc<Sheet>>>,
     /// The open sheet sent its command and waits for the result.
     submitted: Cell<bool>,
@@ -84,6 +90,7 @@ define_class!(
             ui.window.makeKeyAndOrderFront(None);
             app.activate();
             self.open_storage();
+            schedule_tick();
         }
 
         #[unsafe(method(applicationDidBecomeActive:))]
@@ -275,6 +282,34 @@ define_class!(
             self.present(Sheet::Task(Editor::create(self, self.mtm())));
         }
 
+        #[unsafe(method(newEvent:))]
+        fn new_event(&self, _sender: Option<&AnyObject>) {
+            if let Some(span) = self.new_span(Duration::hours(1)) {
+                self.present(Sheet::Event(EventEditor::create(span, self, self.mtm())));
+            }
+        }
+
+        /// Sent by buttons and menu items, whose tag is -1, 0 or 1.
+        #[unsafe(method(moveAgenda:))]
+        fn move_agenda(&self, sender: &AnyObject) {
+            // SAFETY: NSControl and NSMenuItem both implement `tag`.
+            let direction: NSInteger = unsafe { msg_send![sender, tag] };
+            let Some(snapshot) = self.snapshot() else {
+                return;
+            };
+            let today = snapshot.today.date;
+            let shown = self.ivars().agenda_day.get().unwrap_or(today);
+            let step = presenter::agenda_step(self.filter().get());
+            let day = match direction {
+                0 => None,
+                n => shown
+                    .checked_add_signed(Duration::days(step * n as i64))
+                    .filter(|day| *day != today),
+            };
+            self.ivars().agenda_day.set(day);
+            self.render();
+        }
+
         #[unsafe(method(undoLast:))]
         fn undo_last(&self, _sender: Option<&AnyObject>) {
             match self.typing_undo() {
@@ -296,7 +331,11 @@ define_class!(
                 Some(CardButton::UsePlan) => {
                     if let Some(snapshot) = self.snapshot() {
                         let today = &snapshot.today;
-                        self.send_visibly(Command::PlanToday(today.capacity, today.mode));
+                        self.send_visibly(Command::PlanToday(
+                            today.capacity,
+                            today.mode,
+                            today.hours,
+                        ));
                     }
                 }
                 Some(CardButton::Adjust) => self.adjust(),
@@ -353,6 +392,7 @@ impl Controller {
                     screen: RefCell::new(None),
                     section: Cell::new(Section::Today),
                     filters: Default::default(),
+                    agenda_day: Cell::new(None),
                     sheet: RefCell::new(None),
                     submitted: Cell::new(false),
                     capturing: RefCell::new(None),
@@ -474,7 +514,11 @@ impl Controller {
             } => {
                 let read_error = match snapshot {
                     Ok(snapshot) => {
-                        self.show_snapshot(snapshot);
+                        if command == Command::Refresh {
+                            self.refreshed(snapshot);
+                        } else {
+                            self.show_snapshot(snapshot);
+                        }
                         None
                     }
                     Err(error) => Some(error),
@@ -484,6 +528,23 @@ impl Controller {
                     self.set_status(&strings::error(&error), true);
                 }
             }
+        }
+    }
+
+    /// The clock moved on. Only draws if something changed with it, so that
+    /// nobody loses their place in the list every minute.
+    fn refreshed(&self, snapshot: Snapshot) {
+        let same = self.snapshot().is_some_and(|old| {
+            let old = Snapshot {
+                now: snapshot.now,
+                ..(*old).clone()
+            };
+            old == snapshot
+        });
+        if same {
+            self.ivars().snapshot.replace(Some(Rc::new(snapshot)));
+        } else {
+            self.show_snapshot(snapshot);
         }
     }
 
@@ -657,6 +718,22 @@ impl Controller {
         }
     }
 
+    /// Time proposed for something new: the next half hour, or the morning of
+    /// the date shown in the agenda.
+    fn new_span(&self, duration: Duration) -> Option<TimeSpan> {
+        let snapshot = self.snapshot()?;
+        let shown = self.ivars().agenda_day.get();
+        let shown = shown.filter(|_| self.ivars().section.get() == Section::Agenda);
+        let start = match shown {
+            Some(day) => {
+                let morning = NaiveTime::from_hms_opt(9, 0, 0)?;
+                local_instant(day, morning, snapshot.today.timezone)
+            }
+            None => next_half_hour(chrono::Utc::now()),
+        };
+        TimeSpan::new(start, start + duration).ok()
+    }
+
     fn run(&self, action: Action, row: RowId) {
         let Some(snapshot) = self.snapshot() else {
             return;
@@ -677,6 +754,33 @@ impl Controller {
                 }
                 return;
             }
+            (Action::ConvertEvent, RowId::Item(id)) => {
+                let item = snapshot.inbox.iter().find(|item| item.id == id);
+                if let (Some(item), Some(span)) = (item, self.new_span(Duration::hours(1))) {
+                    let editor = EventEditor::convert(item, span, self, self.mtm());
+                    self.present(Sheet::Event(editor));
+                }
+                return;
+            }
+            (Action::Schedule, RowId::Task(id)) => {
+                let task = snapshot.tasks.iter().find(|task| task.id == id);
+                let (minutes, slot) = presenter::block_proposal(&snapshot, id);
+                let span = slot.or_else(|| self.new_span(Duration::minutes(minutes.into())));
+                if let (Some(task), Some(span)) = (task, span) {
+                    let editor = EventEditor::reserve(task, span, self, self.mtm());
+                    self.present(Sheet::Event(editor));
+                }
+                return;
+            }
+            (Action::Edit, RowId::Event(id)) => {
+                if let Some(event) = snapshot.events.iter().find(|event| event.id == id) {
+                    let editor = EventEditor::edit(event, self, self.mtm());
+                    self.present(Sheet::Event(editor));
+                }
+                return;
+            }
+            (Action::Archive, RowId::Event(id)) => Command::ArchiveEvent(id),
+            (Action::Unarchive, RowId::Event(id)) => Command::UnarchiveEvent(id),
             (Action::Edit, RowId::Task(id)) => {
                 if let Some(task) = snapshot.tasks.iter().find(|task| task.id == id) {
                     self.present(Sheet::Task(Editor::edit(task, self, self.mtm())));
@@ -701,7 +805,8 @@ impl Controller {
             (Action::Archive, RowId::Item(id)) => Command::ArchiveItem(id),
             (Action::Unarchive, RowId::Item(id)) => Command::UnarchiveItem(id),
             // No row offers these.
-            (Action::Convert, RowId::Task(_)) | (_, RowId::Item(_)) => return,
+            (Action::Convert | Action::ConvertEvent, RowId::Task(_))
+            | (_, RowId::Item(_) | RowId::Event(_)) => return,
         };
         self.send_visibly(command);
     }
@@ -761,9 +866,17 @@ impl Controller {
                 .ok()
                 .and_then(|i| Action::ALL.get(i));
             free && row_action.is_some_and(|a| self.target(*a).is_some())
+        } else if action == sel!(moveAgenda:) {
+            free && self.agenda_moves()
         } else {
             free
         }
+    }
+
+    /// The screen shows dates one can move through.
+    fn agenda_moves(&self) -> bool {
+        self.ivars().section.get() == Section::Agenda
+            && presenter::agenda_step(self.filter().get()) > 0
     }
 
     // MARK: rendering
@@ -790,12 +903,12 @@ impl Controller {
         let previous_row = ui.list.selectedRow();
 
         let screen = self.snapshot().map(|snapshot| {
-            Rc::new(presenter::screen(
-                &snapshot,
+            let view = View {
                 section,
                 filter,
-                &SystemDates::new(),
-            ))
+                day: self.ivars().agenda_day.get(),
+            };
+            Rc::new(presenter::screen(&snapshot, view, &SystemDates::new()))
         });
         self.ivars().screen.replace(screen.clone());
 
@@ -815,9 +928,9 @@ impl Controller {
         let (caption, empty) = match &screen {
             // A card already says why the list is empty.
             Some(screen) if screen.rows.is_empty() && screen.card.is_none() => {
-                (screen.caption, screen.empty)
+                (screen.caption.as_str(), screen.empty)
             }
-            Some(screen) => (screen.caption, ""),
+            Some(screen) => (screen.caption.as_str(), ""),
             None => ("", strings::LOADING),
         };
         ui.caption.setStringValue(&NSString::from_str(caption));
@@ -854,6 +967,13 @@ impl Controller {
         let ready = screen.is_some();
         ui.capture_button.setEnabled(ready);
         ui.new_task.setEnabled(ready);
+        ui.new_task.setHidden(section == Section::Agenda);
+        ui.new_event.setEnabled(ready);
+        ui.new_event.setHidden(section != Section::Agenda);
+        for button in &ui.agenda {
+            button.setHidden(!self.agenda_moves());
+            button.setEnabled(ready);
+        }
         self.render_actions();
         let undo = self.snapshot().and_then(|s| s.undo);
         ui.undo.setHidden(undo.is_none());
@@ -929,6 +1049,27 @@ impl Controller {
         alert.addButtonWithTitle(&NSString::from_str(second));
         alert.runModal()
     }
+}
+
+/// Start of the next half hour, which is where new events begin.
+fn next_half_hour(now: Timestamp) -> Timestamp {
+    const HALF_HOUR: i64 = 30 * 60;
+    let past = now.timestamp().rem_euclid(HALF_HOUR);
+    Timestamp::from_timestamp(now.timestamp() - past + HALF_HOUR, 0).unwrap_or(now)
+}
+
+fn schedule_tick() {
+    let when = DispatchTime::try_from(CLOCK_TICK).unwrap_or(DispatchTime::NOW);
+    // It only fails for times that cannot be represented.
+    let _ = DispatchQueue::main().after(when, || {
+        CONTROLLER.with(|cell| {
+            let controller = cell.get();
+            if let Some(controller) = controller.filter(|c| c.snapshot().is_some()) {
+                controller.send(Command::Refresh);
+            }
+        });
+        schedule_tick();
+    });
 }
 
 /// The folder holds personal data: only its owner can enter.

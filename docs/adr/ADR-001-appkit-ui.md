@@ -17,4 +17,5 @@ API was checked in the sources of those versions and in the official `objc2` exa
   confirmed to the user is already on disk.
 - Worker events arrive through the main queue. That queue is not drained while one of
   its blocks runs: never call `terminate:` from a block if a save must finish first.
+- Every visible text is in `strings.rs`. English only for now; other languages later.
 - Target macOS 14 (`.cargo/config.toml`), arm64 only. Intel is untested.

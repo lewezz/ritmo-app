@@ -1,5 +1,8 @@
 use chrono::NaiveDate;
-use ritmo_core::{Capacity, DailyPlan, InboxItem, InboxItemId, Revision, Task, TaskId};
+use ritmo_core::{
+    CalendarEvent, Capacity, DailyPlan, EventId, InboxItem, InboxItemId, Revision, Task, TaskId,
+    WorkHours,
+};
 
 use crate::RepositoryError;
 
@@ -36,6 +39,12 @@ pub trait Repository {
         plan: Option<&PlanChange>,
     ) -> Result<()>;
 
+    /// Archived events included.
+    fn events(&self) -> Result<Vec<CalendarEvent>>;
+    fn event(&self, id: EventId) -> Result<Option<CalendarEvent>>;
+    fn insert_event(&mut self, event: &CalendarEvent) -> Result<()>;
+    fn update_event(&mut self, event: &CalendarEvent, expected: Revision) -> Result<()>;
+
     /// Stores the processed entry and its new task together.
     fn convert(&mut self, item: &InboxItem, expected: Revision, task: &Task) -> Result<()>;
 
@@ -48,10 +57,27 @@ pub trait Repository {
         expected_task: Revision,
     ) -> Result<()>;
 
+    /// Stores the processed entry and its new appointment together.
+    fn convert_to_event(
+        &mut self,
+        item: &InboxItem,
+        expected: Revision,
+        event: &CalendarEvent,
+    ) -> Result<()>;
+
+    /// Like [`Repository::revert_conversion`], for an appointment.
+    fn revert_event_conversion(
+        &mut self,
+        item: &InboxItem,
+        expected_item: Revision,
+        event: EventId,
+        expected_event: Revision,
+    ) -> Result<()>;
+
     fn plan(&self, date: NaiveDate) -> Result<Option<DailyPlan>>;
     fn change_plan(&mut self, change: &PlanChange) -> Result<()>;
-    /// Available time declared in the most recent plan.
-    fn last_capacity(&self) -> Result<Option<Capacity>>;
+    /// Available time and work hours of the most recent plan.
+    fn last_settings(&self) -> Result<Option<(Capacity, Option<WorkHours>)>>;
 
     /// Last local date with a capture, some progress or planning.
     fn last_use(&self) -> Result<Option<NaiveDate>>;

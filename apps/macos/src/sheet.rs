@@ -1,26 +1,30 @@
 //! Sheets of the main window: their common frame and the short ones.
 
+use chrono::{NaiveTime, Timelike};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
     NSAccessibility, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlStateValueOn,
-    NSFont, NSGridCellPlacement, NSGridRowAlignment, NSGridView, NSLayoutAttribute, NSPopUpButton,
-    NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowStyleMask,
+    NSDatePicker, NSFont, NSGridCellPlacement, NSGridRowAlignment, NSGridView, NSLayoutAttribute,
+    NSPopUpButton, NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSWindow,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, ns_string};
 use ritmo_app::{Command, Today};
-use ritmo_core::{Capacity, LocalDay, PlanMode, Task, TaskDraft};
+use ritmo_core::{Capacity, LocalDay, PlanMode, Task, TaskDraft, WorkHours};
 
-use crate::editor::Editor;
-use crate::strings;
+use crate::editor::{Editor, time_picker};
+use crate::event_editor::EventEditor;
 use crate::window::{activate, fill, label, spacer, stack};
+use crate::{strings, system};
 
 const WIDTH: f64 = 520.0;
 
 /// The sheet on screen. Only one can be open.
 pub enum Sheet {
     Task(Editor),
+    Event(EventEditor),
     Adjust(Adjust),
     Stuck(Stuck),
 }
@@ -29,6 +33,7 @@ impl Sheet {
     pub fn frame(&self) -> &Frame {
         match self {
             Sheet::Task(sheet) => &sheet.frame,
+            Sheet::Event(sheet) => &sheet.frame,
             Sheet::Adjust(sheet) => &sheet.frame,
             Sheet::Stuck(sheet) => &sheet.frame,
         }
@@ -38,6 +43,7 @@ impl Sheet {
     pub fn command(&self) -> Result<Command, String> {
         match self {
             Sheet::Task(sheet) => sheet.command(),
+            Sheet::Event(sheet) => sheet.command(),
             Sheet::Adjust(sheet) => sheet.command(),
             Sheet::Stuck(sheet) => sheet.command(),
         }
@@ -47,7 +53,8 @@ impl Sheet {
     pub fn refresh(&self) {
         match self {
             Sheet::Task(sheet) => sheet.refresh(),
-            Sheet::Adjust(_) => {}
+            Sheet::Event(sheet) => sheet.refresh(),
+            Sheet::Adjust(sheet) => sheet.refresh(),
             Sheet::Stuck(sheet) => sheet.refresh(),
         }
     }
@@ -187,11 +194,32 @@ fn text_of(field: &NSTextField) -> String {
     field.stringValue().to_string()
 }
 
-/// Available time and minimal day.
+/// Available time, work hours and minimal day.
 pub struct Adjust {
     pub frame: Frame,
     pub capacity: Retained<NSTextField>,
     minimal: Retained<NSButton>,
+    limited: Retained<NSButton>,
+    start: Retained<NSDatePicker>,
+    end: Retained<NSDatePicker>,
+}
+
+/// Shown when no hours were ever set. Not used unless the checkbox is on.
+const USUAL_HOURS: (u16, u16) = (9 * 60, 17 * 60);
+
+fn wall_clock(minutes: u16) -> NaiveTime {
+    // The midnight that ends the day is shown as 00:00.
+    let seconds = u32::from(minutes % WorkHours::END_OF_DAY) * 60;
+    NaiveTime::from_num_seconds_from_midnight_opt(seconds, 0).unwrap_or_default()
+}
+
+fn parse_hours(start: NaiveTime, end: NaiveTime) -> Result<WorkHours, String> {
+    let minutes = |time: NaiveTime| time.hour() * 60 + time.minute();
+    let end = match minutes(end) {
+        0 => WorkHours::END_OF_DAY.into(),
+        end => end,
+    };
+    WorkHours::new(minutes(start), end).map_err(|e| strings::domain_error(&e))
 }
 
 fn parse_capacity(text: &str) -> Result<Capacity, String> {
@@ -211,29 +239,69 @@ impl Adjust {
         if today.mode == PlanMode::Minimal {
             minimal.setState(NSControlStateValueOn);
         }
-        let text =
-            NSTextField::wrappingLabelWithString(&NSString::from_str(strings::ADJUST_TEXT), mtm);
-        text.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        let limited = checkbox(strings::FIELD_HOURS_CHECK, target, mtm);
+        if today.hours.is_some() {
+            limited.setState(NSControlStateValueOn);
+        }
+        let (from, to) = today.hours.map_or(USUAL_HOURS, |h| (h.start(), h.end()));
+        let start = time_picker(strings::FIELD_HOURS_START, wall_clock(from), target, mtm);
+        let end = time_picker(strings::FIELD_HOURS_END, wall_clock(to), target, mtm);
+        let and = label(strings::FIELD_HOURS_AND, mtm);
+        let hours = stack(
+            NSUserInterfaceLayoutOrientation::Horizontal,
+            &[&limited, &start, &and, &end, &spacer(mtm)],
+            mtm,
+        );
+        let note = |text: &str| {
+            let note = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
+            note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            note
+        };
+        let text = note(strings::ADJUST_TEXT);
+        let hours_text = note(strings::HOURS_TEXT);
         let grid = form_grid(
             &[
                 (strings::FIELD_CAPACITY, &capacity),
+                (strings::FIELD_HOURS, &hours),
                 (strings::FIELD_MINIMAL, &minimal),
             ],
             mtm,
         );
         let frame = Frame::new(
             strings::ADJUST_TITLE,
-            &[&text, &grid],
+            &[&text, &grid, &hours_text],
             strings::ADJUST_SAVE,
             target,
             mtm,
         );
         frame.window.setInitialFirstResponder(Some(&capacity));
-        Self {
+        let sheet = Self {
             frame,
             capacity,
             minimal,
-        }
+            limited,
+            start,
+            end,
+        };
+        sheet.refresh();
+        sheet
+    }
+
+    fn has_hours(&self) -> bool {
+        self.limited.state() == NSControlStateValueOn
+    }
+
+    fn refresh(&self) {
+        self.start.setEnabled(self.has_hours());
+        self.end.setEnabled(self.has_hours());
+    }
+
+    #[cfg(feature = "smoke")]
+    pub fn set_hours(&self, start: u16, end: u16) {
+        self.limited.setState(NSControlStateValueOn);
+        self.start.setDateValue(&system::clock(wall_clock(start)));
+        self.end.setDateValue(&system::clock(wall_clock(end)));
+        self.refresh();
     }
 
     fn command(&self) -> Result<Command, String> {
@@ -242,10 +310,12 @@ impl Adjust {
         } else {
             PlanMode::Normal
         };
-        Ok(Command::PlanToday(
-            parse_capacity(&text_of(&self.capacity))?,
-            mode,
-        ))
+        let capacity = parse_capacity(&text_of(&self.capacity))?;
+        let hours = self.has_hours().then(|| {
+            let time = |picker: &NSDatePicker| system::clock_time(&picker.dateValue());
+            parse_hours(time(&self.start), time(&self.end))
+        });
+        Ok(Command::PlanToday(capacity, mode, hours.transpose()?))
     }
 }
 
@@ -408,6 +478,14 @@ mod tests {
         for text in ["", "plenty", "-1", "1441"] {
             assert!(parse_capacity(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn hours_can_end_at_midnight_but_not_before_they_start() {
+        let all = parse_hours(wall_clock(0), wall_clock(WorkHours::END_OF_DAY)).unwrap();
+        assert_eq!((all.start(), all.end()), (0, WorkHours::END_OF_DAY));
+        assert!(parse_hours(wall_clock(600), wall_clock(540)).is_err());
+        assert!(parse_hours(wall_clock(600), wall_clock(600)).is_err());
     }
 
     #[test]

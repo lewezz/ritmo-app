@@ -11,6 +11,7 @@ const APPLICATION_ID: i64 = 0x5249_544D;
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_inbox_and_tasks.sql"),
     include_str!("../migrations/0002_daily_plan.sql"),
+    include_str!("../migrations/0003_calendar.sql"),
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), RepositoryError> {
@@ -79,12 +80,16 @@ mod tests {
     }
 
     #[test]
-    fn a_database_from_the_first_version_keeps_its_tasks() {
+    fn a_database_from_the_first_version_keeps_its_records() {
         let mut db = Connection::open_in_memory().unwrap();
         apply(&mut db, &MIGRATIONS[..1]).unwrap();
         db.execute_batch(
             "INSERT INTO tasks (id, title, details, state, created_at, updated_at, revision)
-             VALUES ('x', 'Pay', '', 'open', 1, 1, 1)",
+             VALUES ('x', 'Pay', '', 'open', 1, 1, 1);
+             INSERT INTO inbox_items
+                 (id, raw_text, state, task_id, created_at, updated_at, revision)
+             VALUES ('i', 'Pay!', 'processed', 'x', 1, 2, 2),
+                    ('j', ' Call ', 'pending', NULL, 3, 3, 1)",
         )
         .unwrap();
         migrate(&mut db).unwrap();
@@ -94,6 +99,20 @@ mod tests {
             })
             .unwrap();
         assert_eq!(row, ("Pay".into(), false, None));
+        let inbox: Vec<(String, String, Option<String>, i64)> = db
+            .prepare("SELECT raw_text, state, task_id, revision FROM inbox_items ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            inbox,
+            [
+                ("Pay!".into(), "processed".into(), Some("x".into()), 2),
+                (" Call ".into(), "pending".into(), None, 1),
+            ]
+        );
     }
 
     #[test]

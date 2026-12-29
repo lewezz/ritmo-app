@@ -1,9 +1,11 @@
 //! Decides what each screen shows. Pure: no AppKit types, so it is unit tested.
 
+use chrono::{Duration, NaiveDate};
 use ritmo_app::Snapshot;
 use ritmo_core::{
-    DailyPlan, InboxItem, InboxItemId, InboxState, LeftOut, LocalDay, PlanItemState, Rank,
-    Suggestion, Task, TaskId, TaskState, Timestamp, Title,
+    CalendarEvent, DailyPlan, Due, EventId, EventKind, InboxItem, InboxItemId, InboxState, LeftOut,
+    PROVISIONAL_MINUTES, PlanItemState, Rank, Suggestion, Task, TaskId, TaskState, TimeSpan,
+    Timestamp, Title,
 };
 
 use crate::strings;
@@ -13,16 +15,23 @@ pub enum Section {
     Today,
     Inbox,
     Tasks,
+    Agenda,
 }
 
 impl Section {
-    pub const ALL: [Section; 3] = [Section::Today, Section::Inbox, Section::Tasks];
+    pub const ALL: [Section; 4] = [
+        Section::Today,
+        Section::Inbox,
+        Section::Tasks,
+        Section::Agenda,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
             Section::Today => strings::TODAY,
             Section::Inbox => strings::INBOX,
             Section::Tasks => strings::TASKS,
+            Section::Agenda => strings::AGENDA,
         }
     }
 
@@ -32,6 +41,7 @@ impl Section {
             Section::Today => "sun.max",
             Section::Inbox => "tray",
             Section::Tasks => "checklist",
+            Section::Agenda => "calendar",
         }
     }
 
@@ -40,12 +50,33 @@ impl Section {
             Section::Today => &[],
             Section::Inbox => &[strings::PENDING, strings::ARCHIVED],
             Section::Tasks => &[strings::OPEN, strings::COMPLETED, strings::ARCHIVED],
+            Section::Agenda => &[strings::DAY, strings::WEEK, strings::ARCHIVED],
         }
+    }
+}
+
+/// What the user is looking at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct View {
+    pub section: Section,
+    /// Index in [`Section::filters`].
+    pub filter: usize,
+    /// First date of the agenda; `None` is the current one.
+    pub day: Option<NaiveDate>,
+}
+
+/// Dates each filter of the agenda shows at once. Zero if it has no dates.
+pub fn agenda_step(filter: usize) -> i64 {
+    match filter {
+        0 => 1,
+        1 => 7,
+        _ => 0,
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowId {
+    Event(EventId),
     Item(InboxItemId),
     Task(TaskId),
 }
@@ -74,6 +105,7 @@ impl Row {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Convert,
+    ConvertEvent,
     Complete,
     Reopen,
     Edit,
@@ -84,11 +116,13 @@ pub enum Action {
     MoveUp,
     Postpone,
     Stuck,
+    Schedule,
 }
 
 impl Action {
-    pub const ALL: [Action; 11] = [
+    pub const ALL: [Action; 13] = [
         Action::Convert,
+        Action::ConvertEvent,
         Action::Complete,
         Action::Reopen,
         Action::Edit,
@@ -99,11 +133,14 @@ impl Action {
         Action::MoveUp,
         Action::Postpone,
         Action::Stuck,
+        Action::Schedule,
     ];
 
     pub fn title(self) -> &'static str {
         match self {
             Action::Convert => strings::CONVERT,
+            Action::ConvertEvent => strings::CONVERT_EVENT,
+            Action::Schedule => strings::SCHEDULE,
             Action::Complete => strings::COMPLETE,
             Action::Reopen => strings::REOPEN,
             Action::Edit => strings::EDIT,
@@ -118,12 +155,14 @@ impl Action {
     }
 }
 
+// Five have a button, so the sixth of these two lists is only in the menu.
 const OPEN_ACTIONS: &[Action] = &[
     Action::Complete,
     Action::AddToday,
     Action::Edit,
     Action::Postpone,
     Action::Archive,
+    Action::Schedule,
 ];
 const PRIORITY_ACTIONS: &[Action] = &[
     Action::Complete,
@@ -131,14 +170,22 @@ const PRIORITY_ACTIONS: &[Action] = &[
     Action::MoveUp,
     Action::Edit,
     Action::Postpone,
+    Action::Schedule,
 ];
-const SUGGESTION_ACTIONS: &[Action] = &[Action::Complete, Action::Edit, Action::Postpone];
+const SUGGESTION_ACTIONS: &[Action] = &[
+    Action::Complete,
+    Action::Edit,
+    Action::Postpone,
+    Action::Schedule,
+];
 const ATTENTION_ACTIONS: &[Action] = &[
     Action::Complete,
     Action::AddToday,
     Action::Edit,
     Action::Postpone,
+    Action::Schedule,
 ];
+const EVENT_ACTIONS: &[Action] = &[Action::Edit, Action::Archive];
 const COMPLETED_ACTIONS: &[Action] = &[Action::Reopen, Action::Edit, Action::Archive];
 
 /// Button of the card at the top of Today.
@@ -170,7 +217,7 @@ pub struct Card {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Screen {
-    pub caption: &'static str,
+    pub caption: String,
     pub empty: &'static str,
     pub card: Option<Card>,
     pub rows: Vec<Row>,
@@ -178,8 +225,11 @@ pub struct Screen {
 
 /// Date formatting belongs to the system locale, so the caller provides it.
 pub trait DateText {
-    fn day(&self, due: &LocalDay) -> String;
-    fn instant(&self, at: Timestamp) -> String;
+    fn day(&self, date: NaiveDate) -> String;
+    /// With the day of the week.
+    fn long_day(&self, date: NaiveDate) -> String;
+    /// Time of day in the current zone.
+    fn time(&self, at: Timestamp) -> String;
 }
 
 pub fn pending_count(snapshot: &Snapshot) -> usize {
@@ -187,17 +237,118 @@ pub fn pending_count(snapshot: &Snapshot) -> usize {
     snapshot.inbox.iter().filter(pending).count()
 }
 
-pub fn screen(
-    snapshot: &Snapshot,
-    section: Section,
-    filter: usize,
-    dates: &dyn DateText,
-) -> Screen {
+/// Calendar date of an instant where the user is.
+fn local_date(at: Timestamp, snapshot: &Snapshot) -> NaiveDate {
+    at.with_timezone(&snapshot.today.timezone).date_naive()
+}
+
+pub fn screen(snapshot: &Snapshot, view: View, dates: &dyn DateText) -> Screen {
+    let View {
+        section, filter, ..
+    } = view;
     match section {
         Section::Today => today(snapshot, dates),
         Section::Inbox => inbox(snapshot, filter == 1, dates),
         Section::Tasks => tasks(snapshot, filter, dates),
+        Section::Agenda => agenda(snapshot, view, dates),
     }
+}
+
+/// How long to reserve for a task and, if the planner found it, when.
+pub fn block_proposal(snapshot: &Snapshot, id: TaskId) -> (u16, Option<TimeSpan>) {
+    let suggestions = &snapshot.today.proposal.suggestions;
+    let slot = suggestions.iter().find(|s| s.task == id);
+    let task = snapshot.tasks.iter().find(|task| task.id == id);
+    let estimate = task.and_then(|task| task.content.estimate);
+    (
+        estimate.map_or(PROVISIONAL_MINUTES, |e| e.minutes()),
+        slot.and_then(|s| s.slot),
+    )
+}
+
+fn agenda(snapshot: &Snapshot, view: View, dates: &dyn DateText) -> Screen {
+    let first = view.day.unwrap_or(snapshot.today.date);
+    let days = agenda_step(view.filter);
+    if days == 0 {
+        let archived = snapshot.events.iter().filter(|event| event.archived);
+        // The one that would have happened last goes first.
+        let rows = archived.rev().map(|event| Row {
+            actions: &[Action::Unarchive],
+            ..event_row(event, snapshot, dates)
+        });
+        return Screen {
+            caption: strings::AGENDA_ARCHIVED_CAPTION.to_owned(),
+            empty: strings::EMPTY_AGENDA_ARCHIVED,
+            card: None,
+            rows: rows.collect(),
+        };
+    }
+    let mut rows = Vec::new();
+    let mut listed: Vec<EventId> = Vec::new();
+    for day in first.iter_days().take(days as usize) {
+        let span = TimeSpan::of_day(day, snapshot.today.timezone);
+        // One that lasts several days is only listed the first of them.
+        let events: Vec<_> = active_events(snapshot, span)
+            .filter(|event| !listed.contains(&event.id))
+            .collect();
+        listed.extend(events.iter().map(|event| event.id));
+        if days > 1 && !events.is_empty() {
+            rows.push(Row::heading(dates.long_day(day)));
+        }
+        rows.extend(events.iter().map(|e| event_row(e, snapshot, dates)));
+    }
+    let (caption, empty) = if days == 1 {
+        (dates.long_day(first), strings::EMPTY_DAY)
+    } else {
+        let last = first + Duration::days(days - 1);
+        let caption = strings::day_range(&dates.day(first), &dates.day(last));
+        (caption, strings::EMPTY_WEEK)
+    };
+    Screen {
+        caption,
+        empty,
+        card: None,
+        rows,
+    }
+}
+
+fn active_events(snapshot: &Snapshot, span: TimeSpan) -> impl Iterator<Item = &CalendarEvent> {
+    let events = snapshot.events.iter();
+    events.filter(move |event| !event.archived && event.content.span.overlaps(&span))
+}
+
+fn event_row(event: &CalendarEvent, snapshot: &Snapshot, dates: &dyn DateText) -> Row {
+    let span = event.content.span;
+    let kind = match event.content.kind {
+        EventKind::Fixed => strings::APPOINTMENT,
+        EventKind::Planned(_) => strings::BLOCK,
+    };
+    let task = snapshot.tasks.iter().find(|t| Some(t.id) == event.task());
+    let done = task.is_some_and(|task| matches!(task.state, TaskState::Completed { .. }));
+    let mut others = active_events(snapshot, span).filter(|other| other.id != event.id);
+    let overlap = others.next().filter(|_| !event.archived);
+    Row {
+        id: Some(RowId::Event(event.id)),
+        title: event.content.title.as_str().to_owned(),
+        subtitle: join([
+            Some(time_range(span, snapshot, dates)),
+            Some(kind.to_owned()),
+            done.then(|| strings::DONE.to_owned()),
+            overlap.map(|other| strings::overlaps(other.content.title.as_str())),
+        ]),
+        actions: EVENT_ACTIONS,
+    }
+}
+
+/// Only the times within today or the listed day; with dates otherwise.
+fn time_range(span: TimeSpan, snapshot: &Snapshot, dates: &dyn DateText) -> String {
+    let (start, end) = (span.start(), span.end());
+    let (from, to) = (local_date(start, snapshot), local_date(end, snapshot));
+    if from == to {
+        return strings::time_range(&dates.time(start), &dates.time(end));
+    }
+    let moment = |day, at| strings::at_time(&dates.day(day), &dates.time(at));
+    strings::day_range(&moment(from, start), &moment(to, end))
 }
 
 fn today(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
@@ -220,9 +371,14 @@ fn today(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
             )));
         }
         for task in plan.selected().filter_map(find) {
+            let row = task_row(task, snapshot, dates);
+            let suggestions = &proposal.suggestions;
+            let slot = suggestions.iter().find(|s| s.task == task.id);
+            let slot = slot.and_then(|s| slot_text(s, snapshot, dates));
             rows.push(Row {
+                subtitle: join([slot, Some(row.subtitle)]),
                 actions: PRIORITY_ACTIONS,
-                ..task_row(task, snapshot, dates)
+                ..row
             });
         }
         rows.extend(done.into_iter().map(|task| Row {
@@ -252,6 +408,7 @@ fn today(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
         let row = task_row(task, snapshot, dates);
         let reason = match reason {
             LeftOut::DoesNotFit => Some(strings::DOES_NOT_FIT),
+            LeftOut::NoGap => Some(strings::NO_GAP),
             LeftOut::NotSelected => Some(strings::NOT_SELECTED),
             // The subtitle already says that it is waiting or postponed.
             LeftOut::NotAvailable => None,
@@ -262,12 +419,35 @@ fn today(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
             ..row
         });
     }
+
+    let day = TimeSpan::of_day(today.date, today.timezone);
+    let mut events = day
+        .after(snapshot.now)
+        .into_iter()
+        .flat_map(|rest| active_events(snapshot, rest))
+        .peekable();
+    if events.peek().is_some() {
+        rows.push(Row::heading(strings::TODAY_AGENDA));
+    }
+    rows.extend(events.map(|event| event_row(event, snapshot, dates)));
     Screen {
-        caption: "",
+        caption: String::new(),
         empty: strings::EMPTY_TODAY,
         card: card(snapshot, dates),
         rows,
     }
+}
+
+/// When it is reserved or, if it is not, when the planner found room for it.
+fn slot_text(suggestion: &Suggestion, snapshot: &Snapshot, dates: &dyn DateText) -> Option<String> {
+    let slot = suggestion.slot?;
+    let range = time_range(slot, snapshot, dates);
+    let reserved = active_events(snapshot, slot).any(|e| e.task() == Some(suggestion.task));
+    Some(if reserved {
+        strings::reserved(&range)
+    } else {
+        strings::could_be(&range)
+    })
 }
 
 fn suggestion_row(
@@ -283,7 +463,12 @@ fn suggestion_row(
         .provisional
         .then(|| strings::provisional_minutes(suggestion.minutes));
     Row {
-        subtitle: join([Some(row.subtitle), minutes, reason]),
+        subtitle: join([
+            slot_text(suggestion, snapshot, dates),
+            Some(row.subtitle),
+            minutes,
+            reason,
+        ]),
         actions: SUGGESTION_ACTIONS,
         ..row
     }
@@ -319,6 +504,8 @@ fn card(snapshot: &Snapshot, dates: &dyn DateText) -> Option<Card> {
             today.capacity.minutes(),
             proposal.budget,
             proposal.deferred.len(),
+            proposal.open_minutes,
+            proposal.booked_minutes,
         );
         if today.returning {
             text = format!("{text} {}", strings::REST_IS_SAFE);
@@ -389,7 +576,7 @@ fn inbox(snapshot: &Snapshot, archived: bool, dates: &dyn DateText) -> Screen {
         (
             InboxState::Pending,
             strings::EMPTY_INBOX,
-            &[Action::Convert, Action::Archive],
+            &[Action::Convert, Action::ConvertEvent, Action::Archive],
         )
     };
     let rows = snapshot
@@ -400,11 +587,11 @@ fn inbox(snapshot: &Snapshot, archived: bool, dates: &dyn DateText) -> Screen {
             id: Some(RowId::Item(item.id)),
             actions,
             title: single_line(item.text.as_str()),
-            subtitle: strings::captured_on(&dates.instant(item.created_at)),
+            subtitle: strings::captured_on(&dates.day(local_date(item.created_at, snapshot))),
         })
         .collect();
     Screen {
-        caption: strings::INBOX_CAPTION,
+        caption: strings::INBOX_CAPTION.to_owned(),
         empty,
         card: None,
         rows,
@@ -425,7 +612,7 @@ fn tasks(snapshot: &Snapshot, filter: usize, dates: &dyn DateText) -> Screen {
                 .collect();
             done.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
             let rows = done.iter().map(|(at, task)| Row {
-                subtitle: strings::completed_on(&dates.instant(*at)),
+                subtitle: strings::completed_on(&dates.day(local_date(*at, snapshot))),
                 actions: COMPLETED_ACTIONS,
                 ..task_row(task, snapshot, dates)
             });
@@ -444,7 +631,7 @@ fn tasks(snapshot: &Snapshot, filter: usize, dates: &dyn DateText) -> Screen {
         }
     };
     Screen {
-        caption: strings::TASKS_CAPTION,
+        caption: strings::TASKS_CAPTION.to_owned(),
         empty,
         card: None,
         rows,
@@ -459,7 +646,7 @@ fn open_tasks(snapshot: &Snapshot, dates: &dyn DateText) -> Vec<Row> {
         .filter(|task| task.state == TaskState::Open)
         .collect();
     open.sort_by_key(|task| {
-        let due = task.content.due.map(|due| due.date);
+        let due = task.content.due.map(|due| due.expires());
         (due.is_none(), due, task.created_at, task.id)
     });
     let plan = snapshot.today.plan.as_ref();
@@ -486,16 +673,11 @@ fn open_tasks(snapshot: &Snapshot, dates: &dyn DateText) -> Vec<Row> {
 /// Deadline, estimate and availability of a task.
 fn facts(task: &Task, snapshot: &Snapshot, dates: &dyn DateText) -> String {
     let content = &task.content;
-    let due = content.due.map(|due| match due.days_left(snapshot.now) {
-        0 => strings::DUE_TODAY.to_owned(),
-        1 => strings::DUE_TOMORROW.to_owned(),
-        days if days < 0 => strings::was_due_on(&dates.day(&due)),
-        _ => strings::due_on(&dates.day(&due)),
-    });
+    let due = content.due.map(|due| due_text(&due, snapshot, dates));
     let postponed = content
         .not_before
         .filter(|day| day.date > snapshot.today.date)
-        .map(|day| strings::postponed_until(&dates.day(&day)));
+        .map(|day| strings::postponed_until(&dates.day(day.date)));
     join([
         due,
         content.important.then(|| strings::IMPORTANT.to_owned()),
@@ -503,6 +685,26 @@ fn facts(task: &Task, snapshot: &Snapshot, dates: &dyn DateText) -> String {
         content.waiting_for.as_deref().map(strings::waiting_for),
         postponed,
     ])
+}
+
+fn due_text(due: &Due, snapshot: &Snapshot, dates: &dyn DateText) -> String {
+    // A time is an instant: it is shown where the user is now.
+    let date = match due.time {
+        Some(_) => local_date(due.expires(), snapshot),
+        None => due.day.date,
+    };
+    let time = |text: String| match due.time {
+        Some(_) => strings::at_time(&text, &dates.time(due.expires())),
+        None => text,
+    };
+    if due.is_overdue(snapshot.now) {
+        return strings::was_due_on(&time(dates.day(date)));
+    }
+    time(match due.days_left(snapshot.now, snapshot.today.timezone) {
+        0 => strings::DUE_TODAY.to_owned(),
+        1 => strings::DUE_TOMORROW.to_owned(),
+        _ => strings::due_on(&dates.day(date)),
+    })
 }
 
 /// A row without actions: each list adds its own.
@@ -544,19 +746,24 @@ pub fn remaining_draft(current: &str, saved: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Duration, NaiveDate, TimeZone, Utc};
+    use chrono::{NaiveTime, TimeZone, Utc};
     use ritmo_app::Today;
     use ritmo_core::{
-        Capacity, CapturedText, Estimate, PlanMode, PlanningInput, TaskDraft, propose,
+        Capacity, CapturedText, Estimate, EventDraft, LocalDay, PlanMode, PlanningInput, TaskDraft,
+        propose,
     };
 
     struct Iso;
     impl DateText for Iso {
-        fn day(&self, due: &LocalDay) -> String {
-            due.date.to_string()
+        fn day(&self, date: NaiveDate) -> String {
+            date.to_string()
         }
-        fn instant(&self, at: Timestamp) -> String {
-            at.date_naive().to_string()
+        fn long_day(&self, date: NaiveDate) -> String {
+            date.format("%A %d").to_string()
+        }
+        fn time(&self, at: Timestamp) -> String {
+            let local = at.with_timezone(&chrono_tz::Europe::Madrid);
+            local.format("%H:%M").to_string()
         }
     }
 
@@ -566,9 +773,12 @@ mod tests {
 
     fn task(title: &str, due_in: Option<i64>, age: i64) -> Task {
         let draft = TaskDraft {
-            due: due_in.map(|days| LocalDay {
-                date: NaiveDate::from_ymd_opt(2026, 12, 28).unwrap() + Duration::days(days),
-                timezone: chrono_tz::Europe::Madrid,
+            due: due_in.map(|days| {
+                let day = LocalDay {
+                    date: NaiveDate::from_ymd_opt(2026, 12, 28).unwrap() + Duration::days(days),
+                    timezone: chrono_tz::Europe::Madrid,
+                };
+                day.into()
             }),
             ..TaskDraft::titled(Title::new(title).unwrap())
         };
@@ -587,7 +797,9 @@ mod tests {
             timezone: chrono_tz::Europe::Madrid,
             capacity,
             mode: PlanMode::Normal,
+            hours: None,
             tasks: &tasks,
+            events: &[],
             kept: &kept,
             excluded: &[],
             suggest: plan.is_none(),
@@ -596,11 +808,13 @@ mod tests {
             now: now(),
             inbox,
             tasks,
+            events: vec![],
             today: Today {
                 date: now().date_naive(),
                 timezone: chrono_tz::Europe::Madrid,
                 capacity,
                 mode: PlanMode::Normal,
+                hours: None,
                 plan,
                 proposal,
                 returning: false,
@@ -615,6 +829,7 @@ mod tests {
             timezone: chrono_tz::Europe::Madrid,
             mode: PlanMode::Normal,
             capacity: Capacity::from_minutes(60).unwrap(),
+            hours: None,
             items: vec![],
             updated_at: now(),
             revision: 1,
@@ -623,6 +838,28 @@ mod tests {
             plan.add(*task).unwrap();
         }
         plan
+    }
+
+    fn show(snapshot: &Snapshot, section: Section, filter: usize) -> Screen {
+        let view = View {
+            section,
+            filter,
+            day: None,
+        };
+        screen(snapshot, view, &Iso)
+    }
+
+    /// An event of the 28th, by the clock of Madrid.
+    fn event(title: &str, from: f64, to: f64, kind: EventKind) -> CalendarEvent {
+        let at = |hour: f64| now() + Duration::minutes(((hour - 11.0) * 60.0) as i64);
+        let draft = EventDraft {
+            title: Title::new(title).unwrap(),
+            span: TimeSpan::new(at(from), at(to)).unwrap(),
+            timezone: chrono_tz::Europe::Madrid,
+            kind,
+            details: String::new(),
+        };
+        CalendarEvent::create(EventId::random(), draft, now())
     }
 
     fn titles(screen: &Screen) -> Vec<&str> {
@@ -639,7 +876,7 @@ mod tests {
             task("overdue", Some(-2), 1),
             done,
         ];
-        let screen = screen(&snapshot(tasks, vec![]), Section::Tasks, 0, &Iso);
+        let screen = show(&snapshot(tasks, vec![]), Section::Tasks, 0);
         assert_eq!(titles(&screen), ["overdue", "tomorrow", "old", "new"]);
         assert_eq!(screen.rows[0].subtitle, "was due on 2026-12-26");
         assert_eq!(screen.rows[1].subtitle, "due tomorrow");
@@ -664,7 +901,7 @@ mod tests {
         let mut long = task("long", Some(0), 1);
         long.content.estimate = Some(Estimate::from_minutes(300).unwrap());
         let tasks = vec![task("loose", None, 1), task("overdue", Some(-1), 1), long];
-        let screen = screen(&snapshot(tasks, vec![]), Section::Today, 0, &Iso);
+        let screen = show(&snapshot(tasks, vec![]), Section::Today, 0);
         assert_eq!(
             titles(&screen),
             [
@@ -695,7 +932,7 @@ mod tests {
         let plan = plan(&[first.id, second.id]);
         let id = first.id;
         let snapshot = planned(vec![second, first, overdue], vec![], Some(plan));
-        let screen = screen(&snapshot, Section::Today, 0, &Iso);
+        let screen = show(&snapshot, Section::Today, 0);
         let card = screen.card.clone().unwrap();
         assert_eq!(
             (card.label, card.title.as_str(), card.text.as_str()),
@@ -719,7 +956,7 @@ mod tests {
 
     #[test]
     fn an_empty_today_has_no_card() {
-        let screen = screen(&snapshot(vec![], vec![]), Section::Today, 0, &Iso);
+        let screen = show(&snapshot(vec![], vec![]), Section::Today, 0);
         assert!(screen.card.is_none() && screen.rows.is_empty());
     }
 
@@ -729,12 +966,7 @@ mod tests {
         let mut plan = plan(&[done.id]);
         plan.mark(done.id, PlanItemState::Done);
         let done = done.complete(now()).unwrap();
-        let screen = screen(
-            &planned(vec![done], vec![], Some(plan)),
-            Section::Today,
-            0,
-            &Iso,
-        );
+        let screen = show(&planned(vec![done], vec![], Some(plan)), Section::Today, 0);
         assert_eq!(screen.card.unwrap().title, strings::NOTHING_LEFT);
         assert_eq!(screen.rows[1].subtitle, strings::DONE);
     }
@@ -746,7 +978,7 @@ mod tests {
         let archived = task("archived", None, 0).archive(now()).unwrap();
         let snapshot = snapshot(vec![open, done, archived], vec![]);
         let shown: Vec<_> = (0..Section::Tasks.filters().len())
-            .map(|f| titles(&screen(&snapshot, Section::Tasks, f, &Iso)).join(","))
+            .map(|f| titles(&show(&snapshot, Section::Tasks, f)).join(","))
             .collect();
         assert_eq!(shown, ["open", "done", "archived"]);
     }
@@ -763,9 +995,9 @@ mod tests {
         .unwrap();
         let snapshot = snapshot(vec![], vec![item, archived]);
         assert_eq!(pending_count(&snapshot), 1);
-        let pending = screen(&snapshot, Section::Inbox, 0, &Iso);
+        let pending = show(&snapshot, Section::Inbox, 0);
         assert_eq!(titles(&pending), ["a b"]);
-        assert_eq!(screen(&snapshot, Section::Inbox, 1, &Iso).rows.len(), 1);
+        assert_eq!(show(&snapshot, Section::Inbox, 1).rows.len(), 1);
     }
 
     #[test]
@@ -787,5 +1019,106 @@ mod tests {
         assert_eq!(remaining_draft("one", "one"), "");
         assert_eq!(remaining_draft("one two", "one"), " two");
         assert_eq!(remaining_draft("another thing", "one"), "another thing");
+    }
+
+    #[test]
+    fn the_agenda_lists_a_day_or_a_week() {
+        let fixed = EventKind::Fixed;
+        let mut snapshot = snapshot(vec![], vec![]);
+        snapshot.events = vec![
+            event("night", -1.0, 1.0, fixed),
+            event("meeting", 12.0, 13.0, fixed),
+            event("call", 12.5, 13.5, fixed),
+            event("block", 16.0, 17.0, EventKind::Planned(None)),
+            event("friday", 24.0 * 4.0 + 9.0, 24.0 * 4.0 + 10.0, fixed),
+            event("gone", 12.0, 13.0, fixed).archive(now()).unwrap(),
+        ];
+        let day = show(&snapshot, Section::Agenda, 0);
+        assert_eq!(day.caption, "Monday 28");
+        assert_eq!(titles(&day), ["night", "meeting", "call", "block"]);
+        let subtitles: Vec<_> = day.rows.iter().map(|r| r.subtitle.as_str()).collect();
+        assert_eq!(
+            subtitles,
+            [
+                "2026-12-27 at 23:00 – 2026-12-28 at 01:00 · appointment",
+                "12:00–13:00 · appointment · overlaps “call”",
+                "12:30–13:30 · appointment · overlaps “meeting”",
+                "16:00–17:00 · time block",
+            ]
+        );
+        let week = show(&snapshot, Section::Agenda, 1);
+        assert_eq!(week.caption, "2026-12-28 – 2027-01-03");
+        assert_eq!(week.rows[0].title, "Monday 28");
+        assert_eq!(titles(&week)[5..], ["Friday 01", "friday"]);
+        assert_eq!(titles(&show(&snapshot, Section::Agenda, 2)), ["gone"]);
+
+        let tomorrow = View {
+            section: Section::Agenda,
+            filter: 0,
+            day: NaiveDate::from_ymd_opt(2026, 12, 29),
+        };
+        let empty = screen(&snapshot, tomorrow, &Iso);
+        assert!(empty.rows.is_empty() && empty.empty == strings::EMPTY_DAY);
+    }
+
+    #[test]
+    fn today_shows_what_is_left_of_the_agenda() {
+        let mut snapshot = snapshot(vec![], vec![]);
+        let kind = EventKind::Fixed;
+        snapshot.events = vec![
+            event("past", 9.0, 10.0, kind),
+            event("ongoing", 10.5, 11.5, kind),
+            event("later", 20.0, 21.0, kind),
+            event("tomorrow", 33.0, 34.0, kind),
+        ];
+        assert_eq!(
+            titles(&show(&snapshot, Section::Today, 0)),
+            [strings::TODAY_AGENDA, "ongoing", "later"]
+        );
+    }
+
+    #[test]
+    fn a_reserved_time_is_not_a_suggestion() {
+        let task = task("a", None, 0);
+        let block = event("a", 15.0, 16.0, EventKind::Planned(Some(task.id)));
+        let mut snapshot = snapshot(vec![task], vec![]);
+        let slot = block.content.span;
+        snapshot.today.proposal.suggestions[0].slot = Some(slot);
+        let text = |snapshot: &Snapshot| {
+            slot_text(&snapshot.today.proposal.suggestions[0], snapshot, &Iso).unwrap()
+        };
+        assert_eq!(text(&snapshot), "could be 15:00–16:00");
+        snapshot.events = vec![block];
+        assert_eq!(text(&snapshot), "reserved 15:00–16:00");
+    }
+
+    #[test]
+    fn timed_deadlines_say_their_time() {
+        let mut text = Vec::new();
+        for (days, hour) in [(0, 10), (0, 18), (1, 9), (3, 9)] {
+            let mut t = task("a", Some(days), 0);
+            if let Some(due) = &mut t.content.due {
+                due.time = NaiveTime::from_hms_opt(hour, 0, 0);
+            }
+            let snapshot = snapshot(vec![t], vec![]);
+            text.push(facts(&snapshot.tasks[0], &snapshot, &Iso));
+        }
+        assert_eq!(
+            text,
+            [
+                "was due on 2026-12-28 at 10:00",
+                "due today at 18:00",
+                "due tomorrow at 09:00",
+                "due on 2026-12-31 at 09:00",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_proposal_explains_what_happens_with_the_agenda() {
+        let text = strings::proposal_text(120, 72, 1, Some(90), 60);
+        assert!(text.contains("90 free in your work hours") && text.contains("1 task does"));
+        assert!(strings::proposal_text(120, 96, 0, None, 60).contains("60 min in your agenda"));
+        assert!(!strings::proposal_text(120, 96, 0, None, 0).contains("agenda"));
     }
 }

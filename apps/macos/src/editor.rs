@@ -2,10 +2,11 @@
 
 use std::cell::Cell;
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::sel;
 use objc2_app_kit::{
     NSAccessibility, NSBorderType, NSButton, NSColor, NSControlStateValueOn, NSDatePicker,
     NSDatePickerElementFlags, NSDatePickerStyle, NSFont, NSScrollView, NSStackView, NSTextField,
@@ -14,7 +15,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSDate, NSString};
 use ritmo_app::Command;
 use ritmo_core::{
-    Estimate, InboxItem, InboxItemId, LocalDay, Revision, Task, TaskDraft, TaskId, Title,
+    Due, Estimate, InboxItem, InboxItemId, LocalDay, Revision, Task, TaskDraft, TaskId, Title,
 };
 
 use crate::sheet::{Frame, checkbox, field, form_grid};
@@ -28,55 +29,119 @@ enum Purpose {
     Edit(TaskId, Revision),
 }
 
+pub fn date_picker(
+    name: &str,
+    elements: NSDatePickerElementFlags,
+    target: &AnyObject,
+    mtm: MainThreadMarker,
+) -> Retained<NSDatePicker> {
+    let picker = NSDatePicker::new(mtm);
+    picker.setDatePickerStyle(NSDatePickerStyle::TextFieldAndStepper);
+    picker.setDatePickerElements(elements);
+    picker.setAccessibilityLabel(Some(&NSString::from_str(name)));
+    // SAFETY: the target implements `refreshSheet:` with one object argument
+    // and lives as long as the process.
+    unsafe {
+        picker.setTarget(Some(target));
+        picker.setAction(Some(sel!(refreshSheet:)));
+    }
+    picker
+}
+
+pub fn time_picker(
+    name: &str,
+    time: NaiveTime,
+    target: &AnyObject,
+    mtm: MainThreadMarker,
+) -> Retained<NSDatePicker> {
+    let picker = date_picker(name, NSDatePickerElementFlags::HourMinute, target, mtm);
+    picker.setDateValue(&system::clock(time));
+    picker
+}
+
 /// Checkbox plus date picker for an optional calendar date.
 struct DayField {
     check: Retained<NSButton>,
     picker: Retained<NSDatePicker>,
+    /// Checkbox and picker of an optional time of that date.
+    time: Option<(Retained<NSButton>, Retained<NSDatePicker>)>,
     row: Retained<NSStackView>,
-    /// Kept when the date does not change, so its time zone does not either.
-    original: Cell<Option<LocalDay>>,
+    /// Kept when it does not change, so its time zone does not either.
+    original: Cell<Option<Due>>,
 }
 
 impl DayField {
-    fn new(name: &str, check: &str, target: &AnyObject, mtm: MainThreadMarker) -> Self {
+    fn new(
+        name: &str,
+        check: &str,
+        with_time: bool,
+        target: &AnyObject,
+        mtm: MainThreadMarker,
+    ) -> Self {
         let check = checkbox(check, target, mtm);
-        let picker = NSDatePicker::new(mtm);
-        picker.setDatePickerStyle(NSDatePickerStyle::TextFieldAndStepper);
-        picker.setDatePickerElements(NSDatePickerElementFlags::YearMonthDay);
+        let picker = date_picker(name, NSDatePickerElementFlags::YearMonthDay, target, mtm);
         picker.setDateValue(&NSDate::now());
-        picker.setEnabled(false);
-        picker.setAccessibilityLabel(Some(&NSString::from_str(name)));
-        let row = stack(
-            NSUserInterfaceLayoutOrientation::Horizontal,
-            &[&check, &picker, &spacer(mtm)],
-            mtm,
-        );
-        Self {
+        let time = with_time.then(|| {
+            let end_of_work = NaiveTime::from_hms_opt(17, 0, 0).unwrap_or_default();
+            let check = checkbox(strings::FIELD_DUE_TIME_CHECK, target, mtm);
+            let picker = time_picker(strings::FIELD_DUE_TIME, end_of_work, target, mtm);
+            (check, picker)
+        });
+        let space = spacer(mtm);
+        let mut views: Vec<&NSView> = vec![&check, &picker];
+        if let Some((check, picker)) = &time {
+            views.extend::<[&NSView; 2]>([check, picker]);
+        }
+        views.push(&space);
+        let row = stack(NSUserInterfaceLayoutOrientation::Horizontal, &views, mtm);
+        let field = Self {
             check,
             picker,
+            time,
             row,
             original: Cell::new(None),
-        }
+        };
+        field.refresh();
+        field
     }
 
     fn is_on(&self) -> bool {
         self.check.state() == NSControlStateValueOn
     }
 
-    fn set(&self, day: Option<LocalDay>) {
-        self.original.set(day);
-        if let Some(day) = day {
-            self.check.setState(NSControlStateValueOn);
-            self.picker.setDateValue(&system::noon(day.date));
+    /// Enables what the checkboxes allow.
+    fn refresh(&self) {
+        let on = self.is_on();
+        self.picker.setEnabled(on);
+        if let Some((check, picker)) = &self.time {
+            check.setEnabled(on);
+            picker.setEnabled(on && check.state() == NSControlStateValueOn);
         }
-        self.picker.setEnabled(self.is_on());
     }
 
-    fn get(&self) -> Option<LocalDay> {
-        self.is_on()
-            .then(|| system::local_date(&self.picker.dateValue()))
-            .flatten()
-            .map(|date| choose_day(date, self.original.get()))
+    fn set(&self, due: Option<Due>) {
+        self.original.set(due);
+        if let Some(due) = due {
+            self.check.setState(NSControlStateValueOn);
+            self.picker.setDateValue(&system::noon(due.day.date));
+            if let (Some((check, picker)), Some(time)) = (&self.time, due.time) {
+                check.setState(NSControlStateValueOn);
+                picker.setDateValue(&system::clock(time));
+            }
+        }
+        self.refresh();
+    }
+
+    fn get(&self) -> Option<Due> {
+        if !self.is_on() {
+            return None;
+        }
+        let date = system::local_date(&self.picker.dateValue())?;
+        let time = self.time.as_ref().and_then(|(check, picker)| {
+            (check.state() == NSControlStateValueOn)
+                .then(|| system::clock_time(&picker.dateValue()))
+        });
+        Some(choose_due(date, time, self.original.get()))
     }
 }
 
@@ -98,7 +163,7 @@ struct Form<'a> {
     title: &'a str,
     next: &'a str,
     minutes: &'a str,
-    due: Option<LocalDay>,
+    due: Option<Due>,
     important: bool,
     not_before: Option<LocalDay>,
     waiting: &'a str,
@@ -131,12 +196,15 @@ fn parse(form: Form<'_>) -> Result<TaskDraft, String> {
     })
 }
 
-fn choose_day(date: NaiveDate, original: Option<LocalDay>) -> LocalDay {
+fn choose_due(date: NaiveDate, time: Option<NaiveTime>, original: Option<Due>) -> Due {
     match original {
-        Some(due) if due.date == date => due,
-        _ => LocalDay {
-            date,
-            timezone: system::timezone(),
+        Some(due) if due.day.date == date && due.time == time => due,
+        _ => Due {
+            day: LocalDay {
+                date,
+                timezone: system::timezone(),
+            },
+            time,
         },
     }
 }
@@ -180,7 +248,7 @@ impl Editor {
             .details
             .setString(&NSString::from_str(&content.details));
         editor.due.set(content.due);
-        editor.not_before.set(content.not_before);
+        editor.not_before.set(content.not_before.map(Due::from));
         if content.important {
             editor.important.setState(NSControlStateValueOn);
         }
@@ -191,16 +259,15 @@ impl Editor {
         editor
     }
 
-    /// Enables the pickers whose checkbox is on.
     pub fn refresh(&self) {
-        for field in [&self.due, &self.not_before] {
-            field.picker.setEnabled(field.is_on());
-        }
+        self.due.refresh();
+        self.not_before.refresh();
     }
 
     #[cfg(feature = "smoke")]
     pub fn set_due(&self, date: NaiveDate) {
-        self.due.set(Some(choose_day(date, None)));
+        let time = NaiveTime::from_hms_opt(18, 30, 0);
+        self.due.set(Some(choose_due(date, time, None)));
     }
 
     /// Reads the form. `Err` is a message for the user.
@@ -211,7 +278,7 @@ impl Editor {
             minutes: &self.minutes.stringValue().to_string(),
             due: self.due.get(),
             important: self.important.state() == NSControlStateValueOn,
-            not_before: self.not_before.get(),
+            not_before: self.not_before.get().map(|due| due.day),
             waiting: &self.waiting.stringValue().to_string(),
             details: &self.details.string().to_string(),
         })?;
@@ -233,10 +300,17 @@ impl Editor {
         let next = field(strings::FIELD_NEXT, strings::FIELD_NEXT_HINT, mtm);
         let minutes = field(strings::FIELD_MINUTES, strings::FIELD_MINUTES_HINT, mtm);
         let waiting = field(strings::FIELD_WAITING, strings::FIELD_WAITING_HINT, mtm);
-        let due = DayField::new(strings::FIELD_DUE, strings::FIELD_DUE_CHECK, target, mtm);
+        let due = DayField::new(
+            strings::FIELD_DUE,
+            strings::FIELD_DUE_CHECK,
+            true,
+            target,
+            mtm,
+        );
         let not_before = DayField::new(
             strings::FIELD_NOT_BEFORE,
             strings::FIELD_NOT_BEFORE_CHECK,
+            false,
             target,
             mtm,
         );
@@ -286,7 +360,7 @@ impl Editor {
 }
 
 /// Plain text editor. Tab moves to the next field, as in the rest of the form.
-fn text_area(mtm: MainThreadMarker) -> (Retained<NSScrollView>, Retained<NSTextView>) {
+pub fn text_area(mtm: MainThreadMarker) -> (Retained<NSScrollView>, Retained<NSTextView>) {
     let scroll = NSTextView::scrollableTextView(mtm);
     let text = scroll
         .documentView()
@@ -344,15 +418,18 @@ mod tests {
     #[test]
     fn an_unchanged_date_keeps_its_time_zone() {
         let date = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
-        let tokyo = LocalDay {
-            date,
-            timezone: chrono_tz::Asia::Tokyo,
+        let time = NaiveTime::from_hms_opt(9, 0, 0);
+        let tokyo = Due {
+            day: LocalDay {
+                date,
+                timezone: chrono_tz::Asia::Tokyo,
+            },
+            time,
         };
-        assert_eq!(choose_day(date, Some(tokyo)), tokyo);
-        assert_eq!(
-            choose_day(date.succ_opt().unwrap(), Some(tokyo)).timezone,
-            system::timezone()
-        );
+        let zone = |date, time| choose_due(date, time, Some(tokyo)).day.timezone;
+        assert_eq!(choose_due(date, time, Some(tokyo)), tokyo);
+        assert_eq!(zone(date.succ_opt().unwrap(), time), system::timezone());
+        assert_eq!(zone(date, None), system::timezone());
     }
 
     #[test]
@@ -360,6 +437,10 @@ mod tests {
         for (y, m, d) in [(2026, 12, 31), (2027, 3, 28), (2027, 10, 31)] {
             let date = NaiveDate::from_ymd_opt(y, m, d).unwrap();
             assert_eq!(system::local_date(&system::noon(date)), Some(date));
+        }
+        for (h, m) in [(0, 0), (2, 30), (23, 59)] {
+            let time = NaiveTime::from_hms_opt(h, m, 0).unwrap();
+            assert_eq!(system::clock_time(&system::clock(time)), time);
         }
     }
 }

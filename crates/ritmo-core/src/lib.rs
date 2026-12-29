@@ -4,15 +4,18 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod event;
 mod ids;
 mod inbox;
 mod plan;
 mod task;
 mod text;
+mod time;
 mod values;
 
 pub use error::DomainError;
-pub use ids::{InboxItemId, TaskId};
+pub use event::{CalendarEvent, EventDraft, EventKind};
+pub use ids::{EventId, InboxItemId, TaskId};
 pub use inbox::{InboxItem, InboxState};
 pub use plan::{
     Attention, Capacity, DailyPlan, LeftOut, PROVISIONAL_MINUTES, PlanItem, PlanItemState,
@@ -20,6 +23,7 @@ pub use plan::{
 };
 pub use task::{Task, TaskDraft, TaskState};
 pub use text::{CapturedText, Title};
+pub use time::{Due, TimeSpan, WorkHours, local_instant};
 pub use values::{Estimate, LocalDay};
 
 /// Instants are always UTC; calendar dates carry their own time zone.

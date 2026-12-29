@@ -1,7 +1,10 @@
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
-use ritmo_core::{Capacity, InboxItemId, LocalDay, PlanMode, Revision, TaskDraft, TaskId};
+use ritmo_core::{
+    Capacity, EventDraft, EventId, InboxItemId, LocalDay, PlanMode, Revision, TaskDraft, TaskId,
+    WorkHours,
+};
 use thiserror::Error;
 
 use crate::{AppError, Clock, Repository, Ritmo, Snapshot};
@@ -13,6 +16,7 @@ pub enum Command {
     Capture(String),
     SaveDraft(String),
     Convert(InboxItemId, TaskDraft),
+    ConvertToEvent(InboxItemId, EventDraft),
     ArchiveItem(InboxItemId),
     UnarchiveItem(InboxItemId),
     CreateTask(TaskDraft),
@@ -22,7 +26,11 @@ pub enum Command {
     ArchiveTask(TaskId),
     UnarchiveTask(TaskId),
     PostponeTask(TaskId, LocalDay),
-    PlanToday(Capacity, PlanMode),
+    CreateEvent(EventDraft),
+    EditEvent(EventId, Revision, EventDraft),
+    ArchiveEvent(EventId),
+    UnarchiveEvent(EventId),
+    PlanToday(Capacity, PlanMode, Option<WorkHours>),
     AddToToday(TaskId),
     RemoveFromToday(TaskId),
     MoveUpToday(TaskId),
@@ -122,6 +130,7 @@ fn run<R: Repository, C: Clock>(ritmo: &mut Ritmo<R, C>, command: Command) -> Re
         Command::Capture(text) => ritmo.capture(&text).map(drop),
         Command::SaveDraft(text) => ritmo.save_capture_draft(&text),
         Command::Convert(id, draft) => ritmo.convert_to_task(id, draft).map(drop),
+        Command::ConvertToEvent(id, draft) => ritmo.convert_to_event(id, draft).map(drop),
         Command::ArchiveItem(id) => ritmo.archive_item(id),
         Command::UnarchiveItem(id) => ritmo.unarchive_item(id),
         Command::CreateTask(draft) => ritmo.create_task(draft).map(drop),
@@ -131,7 +140,11 @@ fn run<R: Repository, C: Clock>(ritmo: &mut Ritmo<R, C>, command: Command) -> Re
         Command::ArchiveTask(id) => ritmo.archive_task(id),
         Command::UnarchiveTask(id) => ritmo.unarchive_task(id),
         Command::PostponeTask(id, day) => ritmo.postpone_task(id, day),
-        Command::PlanToday(capacity, mode) => ritmo.plan_today(capacity, mode),
+        Command::CreateEvent(draft) => ritmo.create_event(draft).map(drop),
+        Command::EditEvent(id, revision, draft) => ritmo.edit_event(id, revision, draft),
+        Command::ArchiveEvent(id) => ritmo.archive_event(id),
+        Command::UnarchiveEvent(id) => ritmo.unarchive_event(id),
+        Command::PlanToday(capacity, mode, hours) => ritmo.plan_today(capacity, mode, hours),
         Command::AddToToday(id) => ritmo.add_to_today(id),
         Command::RemoveFromToday(id) => ritmo.remove_from_today(id),
         Command::MoveUpToday(id) => ritmo.move_up_today(id),

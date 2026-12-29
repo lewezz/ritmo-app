@@ -15,6 +15,8 @@ pub enum DomainError {
     CapacityOutOfRange { max: u16 },
     #[error("the plan already has {max} priorities")]
     PlanFull { max: usize },
+    #[error("the end is not after the start")]
+    EndsBeforeStart,
     #[error("the operation is not valid in the current state")]
     InvalidTransition,
 }

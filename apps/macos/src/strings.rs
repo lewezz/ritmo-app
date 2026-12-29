@@ -9,6 +9,7 @@ pub const APP_NAME: &str = "Ritmo";
 pub const TODAY: &str = "Today";
 pub const INBOX: &str = "Inbox";
 pub const TASKS: &str = "Tasks";
+pub const AGENDA: &str = "Agenda";
 pub const SECTIONS_LABEL: &str = "Sections";
 
 pub const CAPTURE_PLACEHOLDER: &str = "What’s on your mind?";
@@ -19,6 +20,8 @@ pub const PENDING: &str = "Pending";
 pub const OPEN: &str = "Open";
 pub const COMPLETED: &str = "Done";
 pub const ARCHIVED: &str = "Archived";
+pub const DAY: &str = "Day";
+pub const WEEK: &str = "Week";
 pub const FILTER_LABEL: &str = "Show";
 
 pub const SUGGESTIONS: &str = "Suggestions for today";
@@ -40,6 +43,12 @@ pub const ADJUST: &str = "Adjust My Plan…";
 pub const INBOX_CAPTION: &str = "What you have captured and not clarified yet.";
 pub const TASKS_CAPTION: &str = "All your tasks.";
 
+pub const TODAY_AGENDA: &str = "Today’s agenda";
+pub const AGENDA_ARCHIVED_CAPTION: &str = "Appointments and time blocks you archived.";
+pub const EMPTY_DAY: &str = "Nothing is scheduled this day.";
+pub const EMPTY_WEEK: &str = "Nothing is scheduled these seven days.";
+pub const EMPTY_AGENDA_ARCHIVED: &str = "There are no archived appointments.";
+
 pub const EMPTY_TODAY: &str =
     "You have no open tasks.\nWrite whatever is on your mind above and press Return.";
 pub const EMPTY_INBOX: &str = "The inbox is empty.\nWhat you capture will appear here.";
@@ -50,6 +59,9 @@ pub const EMPTY_TASKS_ARCHIVED: &str = "There are no archived tasks.";
 pub const LOADING: &str = "Opening your data…";
 
 pub const CONVERT: &str = "Convert to Task…";
+pub const CONVERT_EVENT: &str = "Convert to Appointment…";
+pub const SCHEDULE: &str = "Reserve Time…";
+pub const NEW_EVENT: &str = "New Appointment…";
 pub const COMPLETE: &str = "Done";
 pub const REOPEN: &str = "Reopen";
 pub const EDIT: &str = "Edit…";
@@ -65,6 +77,15 @@ pub const NEW_TASK: &str = "New Task…";
 pub const EDITOR_CONVERT: &str = "Convert to Task";
 pub const EDITOR_CREATE: &str = "New Task";
 pub const EDITOR_EDIT: &str = "Edit Task";
+pub const EDITOR_EVENT_CONVERT: &str = "Convert to Appointment";
+pub const EDITOR_EVENT_CREATE: &str = "New Appointment";
+pub const EDITOR_EVENT_EDIT: &str = "Edit Appointment";
+pub const EDITOR_BLOCK_CREATE: &str = "Reserve Time";
+pub const EDITOR_BLOCK_EDIT: &str = "Edit Time Block";
+pub const FIELD_EVENT: &str = "Title:";
+pub const FIELD_EVENT_HINT: &str = "“Dentist”, “Meeting with Ana”";
+pub const FIELD_START: &str = "Starts:";
+pub const FIELD_END: &str = "Ends:";
 pub const FIELD_ORIGINAL: &str = "Original text:";
 pub const FIELD_TITLE: &str = "Task:";
 pub const FIELD_TITLE_HINT: &str = "A verb and an object: “Call the dentist”";
@@ -74,6 +95,8 @@ pub const FIELD_MINUTES: &str = "Duration:";
 pub const FIELD_MINUTES_HINT: &str = "Optional, in minutes";
 pub const FIELD_DUE: &str = "Deadline:";
 pub const FIELD_DUE_CHECK: &str = "Due on";
+pub const FIELD_DUE_TIME: &str = "Deadline time";
+pub const FIELD_DUE_TIME_CHECK: &str = "at";
 pub const FIELD_DETAILS: &str = "Notes:";
 pub const FIELD_IMPORTANT: &str = "Priority:";
 pub const FIELD_IMPORTANT_CHECK: &str = "Important";
@@ -83,12 +106,18 @@ pub const FIELD_WAITING: &str = "Waiting for:";
 pub const FIELD_WAITING_HINT: &str = "Optional: “Ana to send the contract”";
 
 pub const ADJUST_TITLE: &str = "Adjust My Plan";
-pub const ADJUST_TEXT: &str =
-    "What you added or moved is kept and the rest is proposed again. No deadline changes.";
+pub const ADJUST_TEXT: &str = "What you added or moved is kept and the rest is proposed again. No deadline or appointment changes.";
 pub const FIELD_CAPACITY: &str = "Available time:";
 pub const FIELD_CAPACITY_HINT: &str = "Minutes for tasks today";
 pub const FIELD_MINIMAL: &str = "Minimal day:";
 pub const FIELD_MINIMAL_CHECK: &str = "Just one priority";
+pub const FIELD_HOURS: &str = "Work hours:";
+pub const FIELD_HOURS_CHECK: &str = "Only between";
+pub const FIELD_HOURS_AND: &str = "and";
+pub const FIELD_HOURS_START: &str = "Start of the work hours";
+pub const FIELD_HOURS_END: &str = "End of the work hours";
+pub const HOURS_TEXT: &str =
+    "With work hours, your appointments are subtracted from the available time.";
 pub const ADJUST_SAVE: &str = "Propose Plan";
 pub const INVALID_CAPACITY: &str = "Write the available time in minutes; it can be 0.";
 
@@ -147,6 +176,9 @@ pub const MENU_PASTE: &str = "Paste";
 pub const MENU_SELECT_ALL: &str = "Select All";
 pub const MENU_ITEM: &str = "Item";
 pub const MENU_VIEW: &str = "View";
+pub const PREVIOUS: &str = "Previous Dates";
+pub const NEXT: &str = "Next Dates";
+pub const GO_TODAY: &str = "Go to Today";
 pub const MENU_FULL_SCREEN: &str = "Toggle Full Screen";
 pub const MENU_WINDOW: &str = "Window";
 pub const MENU_MINIMIZE: &str = "Minimize";
@@ -191,6 +223,9 @@ pub const FITS_TODAY: &str = "fits today";
 pub const DONE: &str = "done";
 pub const IN_PLAN: &str = "in today’s plan";
 pub const DOES_NOT_FIT: &str = "does not fit in today’s time";
+pub const NO_GAP: &str = "no free gap long enough today";
+pub const APPOINTMENT: &str = "appointment";
+pub const BLOCK: &str = "time block";
 pub const NOT_SELECTED: &str = "not in today’s plan";
 
 pub fn provisional_minutes(minutes: u16) -> String {
@@ -208,8 +243,48 @@ pub fn proposal_title(tasks: usize, minutes: u32) -> String {
     }
 }
 
-pub fn proposal_text(capacity: u16, budget: u16, deferred: usize) -> String {
-    let base = format!("Up to {budget} of your {capacity} available minutes are planned.");
+pub fn time_range(start: &str, end: &str) -> String {
+    format!("{start}–{end}")
+}
+
+pub fn day_range(start: &str, end: &str) -> String {
+    format!("{start} – {end}")
+}
+
+pub fn at_time(day: &str, time: &str) -> String {
+    format!("{day} at {time}")
+}
+
+pub fn overlaps(title: &str) -> String {
+    format!("overlaps “{title}”")
+}
+
+pub fn reserved(range: &str) -> String {
+    format!("reserved {range}")
+}
+
+pub fn could_be(range: &str) -> String {
+    format!("could be {range}")
+}
+
+/// `open` is the free time within the work hours, if there are any; `booked`,
+/// the time already taken by appointments and blocks.
+pub fn proposal_text(
+    capacity: u16,
+    budget: u16,
+    deferred: usize,
+    open: Option<u16>,
+    booked: u16,
+) -> String {
+    let base = match open {
+        Some(open) => format!(
+            "You have {capacity} min available and {open} free in your work hours: up to {budget} are planned."
+        ),
+        None if booked > 0 => format!(
+            "Up to {budget} of your {capacity} available minutes are planned. The {booked} min in your agenda are not subtracted: set your work hours to do it."
+        ),
+        None => format!("Up to {budget} of your {capacity} available minutes are planned."),
+    };
     match deferred {
         0 => base,
         1 => format!("{base} 1 task does not fit today."),
@@ -225,6 +300,9 @@ pub fn undo(kind: UndoKind) -> String {
     let action = match kind {
         UndoKind::Capture => "Capture",
         UndoKind::Convert => "Convert to Task",
+        UndoKind::ConvertToEvent => "Convert to Appointment",
+        UndoKind::CreateEvent => "New in Agenda",
+        UndoKind::EditEvent => "Edit",
         UndoKind::CreateTask => "New Task",
         UndoKind::EditTask => "Edit",
         UndoKind::CompleteTask => "Done",
@@ -286,6 +364,7 @@ pub fn domain_error(error: &DomainError) -> String {
         DomainError::PlanFull { max } => {
             format!("Today already has {max} priorities. Remove one to add another.")
         }
+        DomainError::EndsBeforeStart => "The end must be after the start.".into(),
         DomainError::InvalidTransition => {
             "That action is not possible in the current state of the item.".into()
         }

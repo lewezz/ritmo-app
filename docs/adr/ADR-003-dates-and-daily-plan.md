@@ -1,6 +1,6 @@
 # ADR-003 — Scope, dates and daily plan
 
-Date: 2026-12-28 · Status: accepted
+Date: 2026-12-28 · Status: accepted, extended by ADR-004
 
 **Dates.** Instants are UTC microseconds. Calendar dates carry an IANA zone (`LocalDay`)
 and are counted as dates, not as 24 h blocks.

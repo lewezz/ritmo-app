@@ -2,6 +2,7 @@
 
 mod controller;
 mod editor;
+mod event_editor;
 mod menu;
 mod presenter;
 mod sheet;

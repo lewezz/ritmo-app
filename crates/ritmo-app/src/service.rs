@@ -1,9 +1,9 @@
 use chrono::NaiveDate;
 use chrono_tz::Tz;
 use ritmo_core::{
-    Capacity, CapturedText, DailyPlan, DomainError, InboxItem, InboxItemId, LocalDay, PlanItem,
-    PlanItemState, PlanMode, PlanningInput, PlanningProposal, Revision, Task, TaskDraft, TaskId,
-    TaskState, Timestamp, is_available, propose,
+    CalendarEvent, Capacity, CapturedText, DailyPlan, DomainError, EventDraft, EventId, InboxItem,
+    InboxItemId, LocalDay, PlanItem, PlanItemState, PlanMode, PlanningInput, PlanningProposal,
+    Revision, Task, TaskDraft, TaskId, TaskState, Timestamp, WorkHours, is_available, propose,
 };
 
 use crate::{AppError, Clock, PlanChange, Repository, RepositoryError};
@@ -18,8 +18,11 @@ const RETURN_AFTER_DAYS: i64 = 3;
 pub enum UndoKind {
     Capture,
     Convert,
+    ConvertToEvent,
     CreateTask,
+    CreateEvent,
     EditTask,
+    EditEvent,
     CompleteTask,
     ReopenTask,
     Archive,
@@ -36,6 +39,7 @@ pub struct Today {
     /// Of the plan if there is one; otherwise, those used for the proposal.
     pub capacity: Capacity,
     pub mode: PlanMode,
+    pub hours: Option<WorkHours>,
     /// What the user accepted. `None` until they do.
     pub plan: Option<DailyPlan>,
     /// Suggestions if there is no plan; otherwise, the assessment of the plan.
@@ -50,6 +54,8 @@ pub struct Snapshot {
     pub now: Timestamp,
     pub inbox: Vec<InboxItem>,
     pub tasks: Vec<Task>,
+    /// Archived ones included.
+    pub events: Vec<CalendarEvent>,
     pub today: Today,
     pub undo: Option<UndoKind>,
 }
@@ -59,13 +65,19 @@ enum Reversal {
     /// Created by the action: undoing archives it, so that no text is lost.
     ArchiveItem(InboxItemId),
     ArchiveTask(TaskId),
+    ArchiveEvent(EventId),
     RestoreItem(InboxItem),
     /// The second one restores the plan if the action changed it.
     RestoreTask(Task, Option<PlanChange>),
     RestorePlan(PlanChange),
+    RestoreEvent(CalendarEvent),
     RevertConversion {
         item: InboxItem,
         task: TaskId,
+    },
+    RevertEventConversion {
+        item: InboxItem,
+        event: EventId,
     },
 }
 
@@ -97,11 +109,13 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
     pub fn snapshot(&self) -> Result<Snapshot, AppError> {
         let now = self.clock.now();
         let tasks = self.repository.tasks()?;
+        let events = self.repository.events()?;
         Ok(Snapshot {
             now,
             inbox: self.repository.inbox_items()?,
-            today: self.today(now, &tasks)?,
+            today: self.today(now, &tasks, &events)?,
             tasks,
+            events,
             undo: self.undo.last().map(|entry| entry.kind),
         })
     }
@@ -138,6 +152,28 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
             },
         );
         Ok(task.id)
+    }
+
+    pub fn convert_to_event(
+        &mut self,
+        id: InboxItemId,
+        draft: EventDraft,
+    ) -> Result<EventId, AppError> {
+        let now = self.clock.now();
+        let before = self.item(id)?;
+        let event = CalendarEvent::create(EventId::random(), draft, now);
+        let after = before.convert_to_event(event.id, now)?;
+        self.repository
+            .convert_to_event(&after, before.revision, &event)?;
+        self.push(
+            UndoKind::ConvertToEvent,
+            after.revision,
+            Reversal::RevertEventConversion {
+                item: before,
+                event: event.id,
+            },
+        );
+        Ok(event.id)
     }
 
     pub fn archive_item(&mut self, id: InboxItemId) -> Result<(), AppError> {
@@ -186,11 +222,52 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
         })
     }
 
+    /// Adds an appointment or a time block. Overlapping others is allowed.
+    pub fn create_event(&mut self, draft: EventDraft) -> Result<EventId, AppError> {
+        let event = CalendarEvent::create(EventId::random(), draft, self.clock.now());
+        self.repository.insert_event(&event)?;
+        self.push(
+            UndoKind::CreateEvent,
+            event.revision,
+            Reversal::ArchiveEvent(event.id),
+        );
+        Ok(event.id)
+    }
+
+    /// `expected` is the revision shown in the editor, as in [`Ritmo::edit_task`].
+    pub fn edit_event(
+        &mut self,
+        id: EventId,
+        expected: Revision,
+        draft: EventDraft,
+    ) -> Result<(), AppError> {
+        self.change_event(UndoKind::EditEvent, id, |event, now| {
+            if event.revision != expected {
+                return Err(RepositoryError::Conflict.into());
+            }
+            Ok(event.edit(draft, now)?)
+        })
+    }
+
+    pub fn archive_event(&mut self, id: EventId) -> Result<(), AppError> {
+        self.change_event(UndoKind::Archive, id, |e, now| Ok(e.archive(now)?))
+    }
+
+    pub fn unarchive_event(&mut self, id: EventId) -> Result<(), AppError> {
+        self.change_event(UndoKind::Unarchive, id, |e, now| Ok(e.unarchive(now)?))
+    }
+
     /// Makes the plan of today from a new proposal. What the user chose or
     /// moved is kept, and what they removed is not suggested again.
-    pub fn plan_today(&mut self, capacity: Capacity, mode: PlanMode) -> Result<(), AppError> {
+    pub fn plan_today(
+        &mut self,
+        capacity: Capacity,
+        mode: PlanMode,
+        hours: Option<WorkHours>,
+    ) -> Result<(), AppError> {
         let now = self.clock.now();
         let tasks = self.repository.tasks()?;
+        let events = self.repository.events()?;
         self.change_plan(|plan| {
             let kept: Vec<TaskId> = plan
                 .items
@@ -204,7 +281,9 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
                 timezone: plan.timezone,
                 capacity,
                 mode,
+                hours,
                 tasks: &tasks,
+                events: &events,
                 kept: &kept,
                 excluded: &excluded,
                 suggest: true,
@@ -222,6 +301,7 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
             }
             plan.capacity = capacity;
             plan.mode = mode;
+            plan.hours = hours;
             Ok(())
         })
     }
@@ -312,6 +392,14 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
             Reversal::RestoreTask(before, plan) => {
                 repository.update_task(before, revision, plan.as_ref())?;
             }
+            Reversal::ArchiveEvent(id) => {
+                let event = repository.event(*id)?.ok_or(AppError::NotFound)?;
+                repository.update_event(&event.archive(now)?, revision)?;
+            }
+            Reversal::RestoreEvent(before) => repository.update_event(before, revision)?,
+            Reversal::RevertEventConversion { item, event } => {
+                repository.revert_event_conversion(item, revision, *event, 1)?;
+            }
             Reversal::RestorePlan(change) => repository.change_plan(change)?,
             Reversal::RevertConversion { item, task } => {
                 // A task is always created at revision 1: any other means later edits.
@@ -331,6 +419,19 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
         let after = change(&before, self.clock.now())?;
         self.repository.update_inbox_item(&after, before.revision)?;
         self.push(kind, after.revision, Reversal::RestoreItem(before));
+        Ok(())
+    }
+
+    fn change_event(
+        &mut self,
+        kind: UndoKind,
+        id: EventId,
+        change: impl FnOnce(&CalendarEvent, Timestamp) -> Result<CalendarEvent, AppError>,
+    ) -> Result<(), AppError> {
+        let before = self.repository.event(id)?.ok_or(AppError::NotFound)?;
+        let after = change(&before, self.clock.now())?;
+        self.repository.update_event(&after, before.revision)?;
+        self.push(kind, after.revision, Reversal::RestoreEvent(before));
         Ok(())
     }
 
@@ -378,15 +479,19 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
         let before = self.repository.plan(date)?;
         let mut after = match &before {
             Some(plan) => plan.clone(),
-            None => DailyPlan {
-                date,
-                timezone: self.clock.timezone(),
-                mode: PlanMode::default(),
-                capacity: self.usual_capacity()?,
-                items: Vec::new(),
-                updated_at: self.clock.now(),
-                revision: 0,
-            },
+            None => {
+                let (capacity, hours) = self.usual_settings()?;
+                DailyPlan {
+                    date,
+                    timezone: self.clock.timezone(),
+                    mode: PlanMode::default(),
+                    capacity,
+                    hours,
+                    items: Vec::new(),
+                    updated_at: self.clock.now(),
+                    revision: 0,
+                }
+            }
         };
         change(&mut after)?;
         let (new, old) = self.plan_changes(before, after);
@@ -418,13 +523,18 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
         (change, undo)
     }
 
-    fn today(&self, now: Timestamp, tasks: &[Task]) -> Result<Today, AppError> {
+    fn today(
+        &self,
+        now: Timestamp,
+        tasks: &[Task],
+        events: &[CalendarEvent],
+    ) -> Result<Today, AppError> {
         let timezone = self.clock.timezone();
         let date = now.with_timezone(&timezone).date_naive();
         let plan = self.repository.plan(date)?;
-        let (capacity, mode) = match &plan {
-            Some(plan) => (plan.capacity, plan.mode),
-            None => (self.usual_capacity()?, PlanMode::default()),
+        let (mode, (capacity, hours)) = match &plan {
+            Some(plan) => (plan.mode, (plan.capacity, plan.hours)),
+            None => (PlanMode::default(), self.usual_settings()?),
         };
         let kept: Vec<TaskId> = plan.iter().flat_map(DailyPlan::selected).collect();
         let proposal = propose(&PlanningInput {
@@ -432,7 +542,9 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
             timezone,
             capacity,
             mode,
+            hours,
             tasks,
+            events,
             kept: &kept,
             excluded: &[],
             suggest: plan.is_none(),
@@ -446,16 +558,18 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
             timezone,
             capacity,
             mode,
+            hours,
             plan,
             proposal,
             returning,
         })
     }
 
-    fn usual_capacity(&self) -> Result<Capacity, AppError> {
-        match self.repository.last_capacity()? {
-            Some(capacity) => Ok(capacity),
-            None => Ok(Capacity::from_minutes(DEFAULT_CAPACITY_MINUTES)?),
+    /// Those of the last plan. Nobody's work hours are assumed.
+    fn usual_settings(&self) -> Result<(Capacity, Option<WorkHours>), AppError> {
+        match self.repository.last_settings()? {
+            Some(settings) => Ok(settings),
+            None => Ok((Capacity::from_minutes(DEFAULT_CAPACITY_MINUTES)?, None)),
         }
     }
 

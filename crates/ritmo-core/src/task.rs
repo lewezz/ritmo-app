@@ -1,4 +1,4 @@
-use crate::{DomainError, Estimate, LocalDay, Revision, TaskId, Timestamp, Title};
+use crate::{DomainError, Due, Estimate, LocalDay, Revision, TaskId, Timestamp, Title};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskState {
@@ -20,7 +20,7 @@ pub struct TaskDraft {
     pub next_action: Option<String>,
     pub details: String,
     pub estimate: Option<Estimate>,
-    pub due: Option<LocalDay>,
+    pub due: Option<Due>,
     pub important: bool,
     /// Postponed until this date. Never changes the deadline.
     pub not_before: Option<LocalDay>,

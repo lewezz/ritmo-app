@@ -34,3 +34,7 @@ id_type!(
     /// Stable identifier of a task.
     TaskId
 );
+id_type!(
+    /// Stable identifier of a calendar event.
+    EventId
+);

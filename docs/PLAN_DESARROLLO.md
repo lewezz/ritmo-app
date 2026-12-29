@@ -185,9 +185,9 @@ Aceptación: con el ejemplo de 60 minutos, obtiene A/B/D; conservar plan tras re
 
 ### M3 — agenda y primera versión utilizable 0.1
 
-- [ ] CRUD de citas, bloques de tiempo internos y navegación diaria/semanal; conversión de bandeja a cita.
-- [ ] Integrar intervalos con planificador; test de citas solapadas, medianoche, DST y tarea que no cabe en tramos fragmentados.
-- [ ] Probar recorrido de un día completo offline. Corregir fallos graves y documentar cómo ejecutar la app y el respaldo manual inicial consistente.
+- [x] CRUD de citas, bloques de tiempo internos y navegación diaria/semanal; conversión de bandeja a cita.
+- [x] Integrar intervalos con planificador; test de citas solapadas, medianoche, DST y tarea que no cabe en tramos fragmentados.
+- [x] Probar recorrido de un día completo offline. Corregir fallos graves y documentar cómo ejecutar la app y el respaldo manual inicial consistente.
 
 Aceptación: reuniones reducen la capacidad disponible sin contarse dos veces; no se cambia ninguna cita existente al regenerar plan; la app funciona sin Internet. Etiquetar 0.1 solo si M0–M3 verificadas.
 

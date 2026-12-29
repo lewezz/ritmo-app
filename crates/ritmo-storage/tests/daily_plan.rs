@@ -87,11 +87,11 @@ fn selected(app: &App) -> Vec<TaskId> {
 /// Tasks A, B, C and D of the development plan.
 fn example(app: &mut App) -> [TaskId; 4] {
     let a = TaskDraft {
-        due: Some(day(-1)),
+        due: Some(day(-1).into()),
         ..draft("A", 15)
     };
     let b = TaskDraft {
-        due: Some(day(0)),
+        due: Some(day(0).into()),
         ..draft("B", 20)
     };
     let c = TaskDraft {
@@ -107,7 +107,8 @@ fn m2_acceptance_the_accepted_plan_survives_a_restart() {
     let mut app = world.open();
     let [a, b, c, d] = example(&mut app);
     assert_eq!(today(&app).plan, None);
-    app.plan_today(capacity(60), PlanMode::Normal).unwrap();
+    app.plan_today(capacity(60), PlanMode::Normal, None)
+        .unwrap();
     assert_eq!(selected(&app), [a, b, d]);
 
     // The user replaces D by C, although it does not fit.
@@ -123,7 +124,8 @@ fn m2_acceptance_the_accepted_plan_survives_a_restart() {
     assert!(today(&app).proposal.free_minutes < 0);
 
     // A new proposal respects both decisions.
-    app.plan_today(capacity(100), PlanMode::Normal).unwrap();
+    app.plan_today(capacity(100), PlanMode::Normal, None)
+        .unwrap();
     assert_eq!(selected(&app), [c, a, b]);
     assert!(!selected(&app).contains(&d));
 }
@@ -134,7 +136,8 @@ fn planning_never_changes_tasks() {
     let mut app = world.open();
     example(&mut app);
     let before = app.snapshot().unwrap().tasks;
-    app.plan_today(capacity(60), PlanMode::Minimal).unwrap();
+    app.plan_today(capacity(60), PlanMode::Minimal, None)
+        .unwrap();
     assert_eq!(app.snapshot().unwrap().tasks, before);
 }
 
@@ -143,7 +146,8 @@ fn completing_updates_the_plan_and_undo_restores_both() {
     let world = World::new();
     let mut app = world.open();
     let [a, b, _, d] = example(&mut app);
-    app.plan_today(capacity(60), PlanMode::Normal).unwrap();
+    app.plan_today(capacity(60), PlanMode::Normal, None)
+        .unwrap();
     let before = plan(&app);
     app.complete_task(a).unwrap();
     // Nothing takes the free place by itself.
@@ -168,7 +172,8 @@ fn postponing_waiting_and_archiving_leave_today() {
     let world = World::new();
     let mut app = world.open();
     let [a, b, _, d] = example(&mut app);
-    app.plan_today(capacity(60), PlanMode::Normal).unwrap();
+    app.plan_today(capacity(60), PlanMode::Normal, None)
+        .unwrap();
     app.postpone_task(a, day(1)).unwrap();
     let waiting = TaskDraft {
         waiting_for: Some("the account number".into()),
@@ -182,7 +187,7 @@ fn postponing_waiting_and_archiving_leave_today() {
     // The deadline did not move and it is still visible.
     let snapshot = app.snapshot().unwrap();
     let task = snapshot.tasks.iter().find(|t| t.id == a).unwrap();
-    assert_eq!(task.content.due, Some(day(-1)));
+    assert_eq!(task.content.due, Some(day(-1).into()));
     assert_eq!(snapshot.today.proposal.attention[0].task, a);
 
     use UndoKind::*;
@@ -214,7 +219,8 @@ fn a_new_day_starts_without_yesterdays_leftovers() {
     let world = World::new();
     let mut app = world.open();
     example(&mut app);
-    app.plan_today(capacity(60), PlanMode::Minimal).unwrap();
+    app.plan_today(capacity(60), PlanMode::Minimal, None)
+        .unwrap();
     world.clock.advance(Duration::days(1));
     let next = today(&app);
     assert_eq!(next.plan, None);
@@ -230,7 +236,7 @@ fn coming_back_after_days_offers_a_short_plan_and_moves_nothing() {
     let mut app = world.open();
     for n in 0..30 {
         let task = TaskDraft {
-            due: (n % 2 == 0).then(|| day(1)),
+            due: (n % 2 == 0).then(|| day(1).into()),
             ..draft(&n.to_string(), 10)
         };
         app.create_task(task).unwrap();
@@ -248,7 +254,8 @@ fn coming_back_after_days_offers_a_short_plan_and_moves_nothing() {
     assert_eq!(back.proposal.suggestions.len(), 3);
     assert_eq!(app.snapshot().unwrap().tasks, tasks);
 
-    app.plan_today(back.capacity, back.mode).unwrap();
+    app.plan_today(back.capacity, back.mode, back.hours)
+        .unwrap();
     assert!(!today(&app).returning);
 }
 

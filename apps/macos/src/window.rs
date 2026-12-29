@@ -17,7 +17,7 @@ use objc2_foundation::{NSArray, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString,
 use crate::presenter::{Row, Section};
 use crate::strings;
 
-/// Most actions a screen offers at once.
+/// Most actions with a button. The rest of the row are only in the menu.
 const ACTION_BUTTONS: usize = 5;
 const CARD_BUTTONS: usize = 4;
 
@@ -39,7 +39,10 @@ pub struct MainWindow {
     pub caption: Retained<NSTextField>,
     pub card: CardView,
     pub filter: Retained<NSSegmentedControl>,
+    /// Previous, today and next dates of the agenda.
+    pub agenda: [Retained<NSButton>; 3],
     pub new_task: Retained<NSButton>,
+    pub new_event: Retained<NSButton>,
     pub list: Retained<NSTableView>,
     pub empty: Retained<NSTextField>,
     pub actions: Vec<Retained<NSButton>>,
@@ -159,7 +162,34 @@ impl MainWindow {
         };
         filter.setAccessibilityLabel(Some(&NSString::from_str(strings::FILTER_LABEL)));
         let new_task = button(strings::NEW_TASK, sel!(newTask:));
-        let filter_row = stack(HORIZONTAL, &[&filter, &spacer(mtm), &new_task], mtm);
+        let new_event = button(strings::NEW_EVENT, sel!(newEvent:));
+        let agenda = [
+            ("‹", strings::PREVIOUS, -1),
+            (strings::TODAY, strings::GO_TODAY, 0),
+            ("›", strings::NEXT, 1),
+        ]
+        .map(|(title, name, direction)| {
+            let button = button(title, sel!(moveAgenda:));
+            let name = NSString::from_str(name);
+            button.setAccessibilityLabel(Some(&name));
+            button.setToolTip(Some(&name));
+            button.setTag(direction);
+            button
+        });
+        let [previous, now, next] = &agenda;
+        let filter_row = stack(
+            HORIZONTAL,
+            &[
+                &filter,
+                previous,
+                now,
+                next,
+                &spacer(mtm),
+                &new_task,
+                &new_event,
+            ],
+            mtm,
+        );
 
         let card_label = label("", mtm);
         card_label.setTextColor(Some(&NSColor::secondaryLabelColor()));
@@ -320,7 +350,9 @@ impl MainWindow {
             caption,
             card,
             filter,
+            agenda,
             new_task,
+            new_event,
             list,
             empty,
             actions,

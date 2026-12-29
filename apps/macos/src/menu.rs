@@ -76,6 +76,8 @@ pub fn install(app: &NSApplication, target: &AnyObject, mtm: MainThreadMarker) {
     let menu = b.menu(strings::MENU_FILE);
     b.item(&menu, strings::MENU_CAPTURE, sel!(focusCapture:), "n", own);
     b.item(&menu, strings::NEW_TASK, sel!(newTask:), "N", own);
+    b.item(&menu, strings::NEW_EVENT, sel!(newEvent:), "n", own)
+        .setKeyEquivalentModifierMask(command | NSEventModifierFlags::Option);
     b.separator(&menu);
     b.item(&menu, strings::MENU_CLOSE, sel!(performClose:), "w", None);
 
@@ -93,6 +95,8 @@ pub fn install(app: &NSApplication, target: &AnyObject, mtm: MainThreadMarker) {
     for (tag, action) in Action::ALL.into_iter().enumerate() {
         let (key, extra) = match action {
             Action::Convert => ("t", NSEventModifierFlags::empty()),
+            Action::ConvertEvent => ("T", NSEventModifierFlags::Shift),
+            Action::Schedule => ("b", NSEventModifierFlags::empty()),
             Action::Complete => ("d", NSEventModifierFlags::empty()),
             Action::Reopen => ("r", NSEventModifierFlags::empty()),
             Action::Edit => ("e", NSEventModifierFlags::empty()),
@@ -119,6 +123,17 @@ pub fn install(app: &NSApplication, target: &AnyObject, mtm: MainThreadMarker) {
         let key = (index + 1).to_string();
         b.item(&menu, section.title(), sel!(showSection:), &key, own)
             .setTag(index as isize);
+    }
+    b.separator(&menu);
+    // Arrows, as AppKit names them. The tag is the direction.
+    for (title, key, direction) in [
+        (strings::PREVIOUS, "\u{f702}", -1),
+        (strings::GO_TODAY, "t", 0),
+        (strings::NEXT, "\u{f703}", 1),
+    ] {
+        let item = b.item(&menu, title, sel!(moveAgenda:), key, own);
+        item.setKeyEquivalentModifierMask(command | NSEventModifierFlags::Option);
+        item.setTag(direction);
     }
     b.separator(&menu);
     let full_screen = sel!(toggleFullScreen:);

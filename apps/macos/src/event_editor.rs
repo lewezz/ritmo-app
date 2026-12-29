@@ -168,7 +168,7 @@ impl EventEditor {
             stack(horizontal, &[picker, &spacer(mtm)], mtm)
         };
         let (start_row, end_row) = (row(&start), row(&end));
-        let (details_scroll, details) = text_area(mtm);
+        let (details_scroll, details) = text_area(strings::FIELD_DETAILS, mtm);
         let original = original.map(|text| {
             let label = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
             label.setMaximumNumberOfLines(4);

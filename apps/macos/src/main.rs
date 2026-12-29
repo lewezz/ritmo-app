@@ -3,6 +3,7 @@
 mod controller;
 mod editor;
 mod event_editor;
+mod forms;
 mod menu;
 mod presenter;
 mod sheet;

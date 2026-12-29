@@ -1,6 +1,7 @@
 # Ritmo
 
-Personal organizer for macOS: quick capture, inbox, tasks, agenda and a realistic daily plan.
+Personal organizer for macOS: quick capture, inbox, tasks, agenda,
+projects, notes and a realistic daily plan.
 Native Rust + AppKit, local SQLite data, no network and no accounts.
 
 Status and tests: [docs/ESTADO.md](docs/ESTADO.md). Specification (in Spanish):
@@ -38,10 +39,10 @@ sqlite3 ~/Library/Application\ Support/Ritmo/ritmo.sqlite3 ".backup '$HOME/Deskt
 
 | Shortcut | Action | Shortcut | Action |
 |---|---|---|---|
-| ⌘N | Capture | ⌘1 … ⌘4 | Today / Inbox / Tasks / Agenda |
+| ⌘N | Capture | ⌘1 … ⌘6 | Today / Inbox / Tasks / Agenda / Projects / Notes |
 | Return / Esc | Save / leave the field | ⇧⌘N | New task |
-| ⌘T / ⇧⌘T | Convert to task / appointment | ⌥⌘N | New appointment |
-| ⌘E | Edit | ⌘B | Reserve time for a task |
+| ⌘T / ⇧⌘T / ⌃⇧⌘T | Make task / appointment / note | ⌥⌘N / ⌃⌘N | New appointment / note |
+| ⌘E / ⌘O | Edit / show project | ⌘B | Reserve time for a task |
 | ⌥⌘← / ⌥⌘→ | Previous / next dates | ⌥⌘T | Agenda: go to today |
 | ⌘D / ⌘R | Done / Reopen | ⌃⌘P | Postpone to tomorrow |
 | ⌃⌘T / ⌃⌘D | Add to / remove from Today | ⌥⌘↑ | Move priority up |

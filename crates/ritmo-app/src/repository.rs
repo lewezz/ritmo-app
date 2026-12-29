@@ -1,7 +1,7 @@
 use chrono::NaiveDate;
 use ritmo_core::{
-    CalendarEvent, Capacity, DailyPlan, EventId, InboxItem, InboxItemId, Revision, Task, TaskId,
-    WorkHours,
+    CalendarEvent, Capacity, DailyPlan, EventDraft, EventId, InboxItem, InboxItemId, Note,
+    NoteDraft, NoteId, Project, ProjectDraft, ProjectId, Record, Revision, Task, TaskId, WorkHours,
 };
 
 use crate::RepositoryError;
@@ -18,11 +18,47 @@ pub struct PlanChange {
     pub plan: Option<DailyPlan>,
 }
 
+/// Storage of one kind of record. Archived ones are included.
+pub trait Records<I, D> {
+    fn all(&self) -> Result<Vec<Record<I, D>>>;
+    fn get(&self, id: I) -> Result<Option<Record<I, D>>>;
+    fn insert(&mut self, record: &Record<I, D>) -> Result<()>;
+    fn update(&mut self, record: &Record<I, D>, expected: Revision) -> Result<()>;
+}
+
+/// A record of any kind, where the kind does not matter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnyRecord {
+    Event(CalendarEvent),
+    Note(Note),
+    Project(Project),
+}
+
+impl From<CalendarEvent> for AnyRecord {
+    fn from(event: CalendarEvent) -> Self {
+        Self::Event(event)
+    }
+}
+
+impl From<Note> for AnyRecord {
+    fn from(note: Note) -> Self {
+        Self::Note(note)
+    }
+}
+
+impl From<Project> for AnyRecord {
+    fn from(project: Project) -> Self {
+        Self::Project(project)
+    }
+}
+
 /// Storage port. Every method is atomic: it commits everything or changes nothing.
 ///
 /// `expected` is the revision the caller read; if the stored one differs the
 /// method fails with [`RepositoryError::Conflict`].
-pub trait Repository {
+pub trait Repository:
+    Records<EventId, EventDraft> + Records<NoteId, NoteDraft> + Records<ProjectId, ProjectDraft>
+{
     fn inbox_items(&self) -> Result<Vec<InboxItem>>;
     fn inbox_item(&self, id: InboxItemId) -> Result<Option<InboxItem>>;
     fn insert_inbox_item(&mut self, item: &InboxItem) -> Result<()>;
@@ -39,12 +75,6 @@ pub trait Repository {
         plan: Option<&PlanChange>,
     ) -> Result<()>;
 
-    /// Archived events included.
-    fn events(&self) -> Result<Vec<CalendarEvent>>;
-    fn event(&self, id: EventId) -> Result<Option<CalendarEvent>>;
-    fn insert_event(&mut self, event: &CalendarEvent) -> Result<()>;
-    fn update_event(&mut self, event: &CalendarEvent, expected: Revision) -> Result<()>;
-
     /// Stores the processed entry and its new task together.
     fn convert(&mut self, item: &InboxItem, expected: Revision, task: &Task) -> Result<()>;
 
@@ -57,21 +87,21 @@ pub trait Repository {
         expected_task: Revision,
     ) -> Result<()>;
 
-    /// Stores the processed entry and its new appointment together.
-    fn convert_to_event(
+    /// Stores the processed entry and the record made from it together.
+    fn convert_to_record(
         &mut self,
         item: &InboxItem,
         expected: Revision,
-        event: &CalendarEvent,
+        record: &AnyRecord,
     ) -> Result<()>;
 
-    /// Like [`Repository::revert_conversion`], for an appointment.
-    fn revert_event_conversion(
+    /// Restores the entry and removes the record, only if neither changed
+    /// since: the record must still be at its own revision.
+    fn revert_to_item(
         &mut self,
         item: &InboxItem,
         expected_item: Revision,
-        event: EventId,
-        expected_event: Revision,
+        record: &AnyRecord,
     ) -> Result<()>;
 
     fn plan(&self, date: NaiveDate) -> Result<Option<DailyPlan>>;

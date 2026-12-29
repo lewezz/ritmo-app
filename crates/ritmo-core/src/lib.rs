@@ -7,7 +7,10 @@ mod error;
 mod event;
 mod ids;
 mod inbox;
+mod note;
 mod plan;
+mod project;
+mod record;
 mod task;
 mod text;
 mod time;
@@ -15,12 +18,15 @@ mod values;
 
 pub use error::DomainError;
 pub use event::{CalendarEvent, EventDraft, EventKind};
-pub use ids::{EventId, InboxItemId, TaskId};
+pub use ids::{EventId, InboxItemId, NoteId, ProjectId, TaskId};
 pub use inbox::{InboxItem, InboxState};
+pub use note::{Note, NoteDraft};
 pub use plan::{
     Attention, Capacity, DailyPlan, LeftOut, PROVISIONAL_MINUTES, PlanItem, PlanItemState,
     PlanMode, PlanningInput, PlanningProposal, Rank, Suggestion, is_available, propose,
 };
+pub use project::{Project, ProjectDraft, ProjectState};
+pub use record::Record;
 pub use task::{Task, TaskDraft, TaskState};
 pub use text::{CapturedText, Title};
 pub use time::{Due, TimeSpan, WorkHours, local_instant};

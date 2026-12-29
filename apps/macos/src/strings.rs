@@ -10,6 +10,8 @@ pub const TODAY: &str = "Today";
 pub const INBOX: &str = "Inbox";
 pub const TASKS: &str = "Tasks";
 pub const AGENDA: &str = "Agenda";
+pub const PROJECTS: &str = "Projects";
+pub const NOTES: &str = "Notes";
 pub const SECTIONS_LABEL: &str = "Sections";
 
 pub const CAPTURE_PLACEHOLDER: &str = "What’s on your mind?";
@@ -22,6 +24,8 @@ pub const COMPLETED: &str = "Done";
 pub const ARCHIVED: &str = "Archived";
 pub const DAY: &str = "Day";
 pub const WEEK: &str = "Week";
+pub const ACTIVE: &str = "Active";
+pub const ON_HOLD: &str = "On Hold";
 pub const FILTER_LABEL: &str = "Show";
 
 pub const SUGGESTIONS: &str = "Suggestions for today";
@@ -49,6 +53,24 @@ pub const EMPTY_DAY: &str = "Nothing is scheduled this day.";
 pub const EMPTY_WEEK: &str = "Nothing is scheduled these seven days.";
 pub const EMPTY_AGENDA_ARCHIVED: &str = "There are no archived appointments.";
 
+pub const PROJECTS_CAPTION: &str = "Things that need more than one task.";
+pub const PROJECT_CAPTION: &str = "Tasks and notes of this project.";
+pub const NOTES_CAPTION: &str = "What you want to keep, not do.";
+pub const ALL_PROJECTS: &str = "‹ All Projects";
+pub const PROJECT_NOTES: &str = "Notes";
+pub const PROJECT_OPEN: &str = "Open tasks";
+pub const PROJECT_DONE: &str = "Done";
+pub const EMPTY_PROJECTS: &str =
+    "You have no active projects.\nCreate one only if it helps: a task does not need a project.";
+pub const EMPTY_PROJECTS_ON_HOLD: &str = "No project is on hold.";
+pub const EMPTY_PROJECTS_COMPLETED: &str = "Projects you complete will appear here.";
+pub const EMPTY_PROJECTS_ARCHIVED: &str = "There are no archived projects.";
+pub const EMPTY_PROJECT: &str = "This project is empty.\nAdd its first task, or choose this project when editing a task or a note.";
+pub const EMPTY_NOTES: &str = "You have no notes.";
+pub const EMPTY_NOTES_ARCHIVED: &str = "There are no archived notes.";
+pub const NO_NEXT_STEP: &str = "no next step yet";
+pub const PROJECT_ON_HOLD: &str = "project on hold";
+
 pub const EMPTY_TODAY: &str =
     "You have no open tasks.\nWrite whatever is on your mind above and press Return.";
 pub const EMPTY_INBOX: &str = "The inbox is empty.\nWhat you capture will appear here.";
@@ -58,8 +80,12 @@ pub const EMPTY_TASKS_COMPLETED: &str = "Tasks you mark as done will appear here
 pub const EMPTY_TASKS_ARCHIVED: &str = "There are no archived tasks.";
 pub const LOADING: &str = "Opening your data…";
 
-pub const CONVERT: &str = "Convert to Task…";
-pub const CONVERT_EVENT: &str = "Convert to Appointment…";
+pub const CONVERT: &str = "Make Task…";
+pub const CONVERT_EVENT: &str = "Make Appointment…";
+pub const CONVERT_NOTE: &str = "Make Note";
+pub const OPEN_PROJECT: &str = "Show Project";
+pub const NEW_NOTE: &str = "New Note…";
+pub const NEW_PROJECT: &str = "New Project…";
 pub const SCHEDULE: &str = "Reserve Time…";
 pub const NEW_EVENT: &str = "New Appointment…";
 pub const COMPLETE: &str = "Done";
@@ -74,10 +100,10 @@ pub const POSTPONE: &str = "Postpone to Tomorrow";
 pub const STUCK: &str = "Hard to Start";
 pub const NEW_TASK: &str = "New Task…";
 
-pub const EDITOR_CONVERT: &str = "Convert to Task";
+pub const EDITOR_CONVERT: &str = "Make Task";
 pub const EDITOR_CREATE: &str = "New Task";
 pub const EDITOR_EDIT: &str = "Edit Task";
-pub const EDITOR_EVENT_CONVERT: &str = "Convert to Appointment";
+pub const EDITOR_EVENT_CONVERT: &str = "Make Appointment";
 pub const EDITOR_EVENT_CREATE: &str = "New Appointment";
 pub const EDITOR_EVENT_EDIT: &str = "Edit Appointment";
 pub const EDITOR_BLOCK_CREATE: &str = "Reserve Time";
@@ -86,6 +112,19 @@ pub const FIELD_EVENT: &str = "Title:";
 pub const FIELD_EVENT_HINT: &str = "“Dentist”, “Meeting with Ana”";
 pub const FIELD_START: &str = "Starts:";
 pub const FIELD_END: &str = "Ends:";
+pub const EDITOR_NOTE_CREATE: &str = "New Note";
+pub const EDITOR_NOTE_EDIT: &str = "Edit Note";
+pub const EDITOR_PROJECT_CREATE: &str = "New Project";
+pub const EDITOR_PROJECT_EDIT: &str = "Edit Project";
+pub const FIELD_NOTE: &str = "Note:";
+pub const FIELD_NOTE_TITLE_HINT: &str = "Optional";
+pub const FIELD_PROJECT: &str = "Project:";
+pub const FIELD_PROJECT_HINT: &str = "“Move house”";
+pub const NO_PROJECT: &str = "None";
+pub const FIELD_OUTCOME: &str = "Outcome:";
+pub const FIELD_OUTCOME_HINT: &str = "Optional: how you will know it is finished";
+pub const FIELD_STATE: &str = "State:";
+pub const ON_HOLD_LONG: &str = "On hold: its tasks are not suggested";
 pub const FIELD_ORIGINAL: &str = "Original text:";
 pub const FIELD_TITLE: &str = "Task:";
 pub const FIELD_TITLE_HINT: &str = "A verb and an object: “Call the dentist”";
@@ -243,6 +282,25 @@ pub fn proposal_title(tasks: usize, minutes: u32) -> String {
     }
 }
 
+pub fn next_step(title: &str) -> String {
+    format!("next: {title}")
+}
+
+pub fn open_tasks(count: usize) -> String {
+    match count {
+        1 => "1 open task".to_owned(),
+        n => format!("{n} open tasks"),
+    }
+}
+
+pub fn in_project(title: &str) -> String {
+    format!("in “{title}”")
+}
+
+pub fn edited_on(date: &str) -> String {
+    format!("edited on {date}")
+}
+
 pub fn time_range(start: &str, end: &str) -> String {
     format!("{start}–{end}")
 }
@@ -299,12 +357,16 @@ pub fn over_budget(minutes: i32) -> String {
 pub fn undo(kind: UndoKind) -> String {
     let action = match kind {
         UndoKind::Capture => "Capture",
-        UndoKind::Convert => "Convert to Task",
-        UndoKind::ConvertToEvent => "Convert to Appointment",
+        UndoKind::Convert => "Make Task",
+        UndoKind::ConvertToEvent => "Make Appointment",
+        UndoKind::ConvertToNote => "Make Note",
+        UndoKind::CreateNote => "New Note",
+        UndoKind::CreateProject => "New Project",
+        UndoKind::CompleteProject => "Complete Project",
+        UndoKind::ReopenProject => "Reopen Project",
         UndoKind::CreateEvent => "New in Agenda",
-        UndoKind::EditEvent => "Edit",
         UndoKind::CreateTask => "New Task",
-        UndoKind::EditTask => "Edit",
+        UndoKind::Edit => "Edit",
         UndoKind::CompleteTask => "Done",
         UndoKind::ReopenTask => "Reopen",
         UndoKind::Archive => "Archive",

@@ -2,20 +2,18 @@
 #![forbid(unsafe_code)]
 
 mod migrations;
+mod records;
 mod rows;
 
 use std::path::Path;
 use std::time::Duration;
 
 use chrono::NaiveDate;
-use ritmo_app::{PlanChange, Repository, RepositoryError};
-use ritmo_core::{
-    CalendarEvent, Capacity, DailyPlan, EventId, InboxItem, InboxItemId, Revision, Task, TaskId,
-    WorkHours,
-};
+use ritmo_app::{AnyRecord, PlanChange, Repository, RepositoryError};
+use ritmo_core::{Capacity, DailyPlan, InboxItem, InboxItemId, Revision, Task, TaskId, WorkHours};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use rows::{RawEvent, RawItem, RawPlan, RawPlanItem, RawTask};
+use rows::{RawItem, RawPlan, RawPlanItem, RawTask};
 
 type Result<T> = std::result::Result<T, RepositoryError>;
 
@@ -105,8 +103,9 @@ fn insert_task(tx: &Transaction<'_>, task: &Task) -> Result<()> {
     tx.execute(
         "INSERT INTO tasks (id, title, next_action, details, state, completed_at,
              estimate_minutes, due_date, due_timezone, created_at, updated_at, revision,
-             important, not_before_date, not_before_timezone, waiting_for, due_time)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+             important, not_before_date, not_before_timezone, waiting_for, due_time, project_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+             ?18)",
         params![
             raw.id,
             raw.title,
@@ -124,32 +123,8 @@ fn insert_task(tx: &Transaction<'_>, task: &Task) -> Result<()> {
             raw.not_before_date,
             raw.not_before_timezone,
             raw.waiting_for,
-            raw.due_time
-        ],
-    )
-    .map_err(storage_error)
-    .map(drop)
-}
-
-fn insert_event(tx: &Transaction<'_>, event: &CalendarEvent) -> Result<()> {
-    let raw = RawEvent::from(event);
-    tx.execute(
-        "INSERT INTO calendar_events (id, title, starts_at, ends_at, timezone, kind, task_id,
-             details, archived, created_at, updated_at, revision)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        params![
-            raw.id,
-            raw.title,
-            raw.starts_at,
-            raw.ends_at,
-            raw.timezone,
-            raw.kind,
-            raw.task_id,
-            raw.details,
-            raw.archived,
-            raw.created_at,
-            raw.updated_at,
-            raw.revision
+            raw.due_time,
+            raw.project_id
         ],
     )
     .map_err(storage_error)
@@ -219,7 +194,7 @@ fn update_item(tx: &Transaction<'_>, item: &InboxItem, expected: Revision) -> Re
     let changed = tx
         .execute(
             "UPDATE inbox_items SET raw_text = ?2, state = ?3, task_id = ?4,
-                 updated_at = ?5, revision = ?6, event_id = ?8
+                 updated_at = ?5, revision = ?6, event_id = ?8, note_id = ?9
              WHERE id = ?1 AND revision = ?7",
             params![
                 raw.id,
@@ -229,7 +204,8 @@ fn update_item(tx: &Transaction<'_>, item: &InboxItem, expected: Revision) -> Re
                 raw.updated_at,
                 raw.revision,
                 expected,
-                raw.event_id
+                raw.event_id,
+                raw.note_id
             ],
         )
         .map_err(storage_error)?;
@@ -267,8 +243,9 @@ impl Repository for SqliteRepository {
         self.write(|tx| {
             tx.execute(
                 "INSERT INTO inbox_items
-                     (id, raw_text, state, task_id, created_at, updated_at, revision, event_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     (id, raw_text, state, task_id, created_at, updated_at, revision, event_id,
+                      note_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     raw.id,
                     raw.raw_text,
@@ -277,7 +254,8 @@ impl Repository for SqliteRepository {
                     raw.created_at,
                     raw.updated_at,
                     raw.revision,
-                    raw.event_id
+                    raw.event_id,
+                    raw.note_id
                 ],
             )
             .map_err(storage_error)
@@ -332,7 +310,7 @@ impl Repository for SqliteRepository {
                          completed_at = ?6, estimate_minutes = ?7, due_date = ?8,
                          due_timezone = ?9, updated_at = ?10, revision = ?11, important = ?13,
                          not_before_date = ?14, not_before_timezone = ?15, waiting_for = ?16,
-                         due_time = ?17
+                         due_time = ?17, project_id = ?18
                      WHERE id = ?1 AND revision = ?12",
                     params![
                         raw.id,
@@ -351,7 +329,8 @@ impl Repository for SqliteRepository {
                         raw.not_before_date,
                         raw.not_before_timezone,
                         raw.waiting_for,
-                        raw.due_time
+                        raw.due_time,
+                        raw.project_id
                     ],
                 )
                 .map_err(storage_error)?;
@@ -403,92 +382,27 @@ impl Repository for SqliteRepository {
         })
     }
 
-    fn events(&self) -> Result<Vec<CalendarEvent>> {
-        let mut statement = self
-            .connection
-            .prepare_cached("SELECT * FROM calendar_events ORDER BY starts_at, ends_at, id")
-            .map_err(storage_error)?;
-        let rows = statement
-            .query_map([], RawEvent::read)
-            .map_err(storage_error)?;
-        rows.map(|row| row.map_err(storage_error)?.try_into())
-            .collect()
-    }
-
-    fn event(&self, id: EventId) -> Result<Option<CalendarEvent>> {
-        self.connection
-            .query_row(
-                "SELECT * FROM calendar_events WHERE id = ?1",
-                [id.to_string()],
-                RawEvent::read,
-            )
-            .optional()
-            .map_err(storage_error)?
-            .map(TryInto::try_into)
-            .transpose()
-    }
-
-    fn insert_event(&mut self, event: &CalendarEvent) -> Result<()> {
-        self.write(|tx| insert_event(tx, event))
-    }
-
-    fn update_event(&mut self, event: &CalendarEvent, expected: Revision) -> Result<()> {
-        let raw = RawEvent::from(event);
-        self.write(|tx| {
-            let changed = tx
-                .execute(
-                    "UPDATE calendar_events SET title = ?2, starts_at = ?3, ends_at = ?4,
-                         timezone = ?5, kind = ?6, task_id = ?7, details = ?8, archived = ?9,
-                         updated_at = ?10, revision = ?11
-                     WHERE id = ?1 AND revision = ?12",
-                    params![
-                        raw.id,
-                        raw.title,
-                        raw.starts_at,
-                        raw.ends_at,
-                        raw.timezone,
-                        raw.kind,
-                        raw.task_id,
-                        raw.details,
-                        raw.archived,
-                        raw.updated_at,
-                        raw.revision,
-                        expected
-                    ],
-                )
-                .map_err(storage_error)?;
-            exactly_one(changed)
-        })
-    }
-
-    fn convert_to_event(
+    fn convert_to_record(
         &mut self,
         item: &InboxItem,
         expected: Revision,
-        event: &CalendarEvent,
+        record: &AnyRecord,
     ) -> Result<()> {
         self.write(|tx| {
-            insert_event(tx, event)?;
+            records::insert_any(tx, record)?;
             update_item(tx, item, expected)
         })
     }
 
-    fn revert_event_conversion(
+    fn revert_to_item(
         &mut self,
         item: &InboxItem,
         expected_item: Revision,
-        event: EventId,
-        expected_event: Revision,
+        record: &AnyRecord,
     ) -> Result<()> {
         self.write(|tx| {
             update_item(tx, item, expected_item)?;
-            let deleted = tx
-                .execute(
-                    "DELETE FROM calendar_events WHERE id = ?1 AND revision = ?2",
-                    params![event.to_string(), expected_event],
-                )
-                .map_err(storage_error)?;
-            exactly_one(deleted)
+            records::delete_any(tx, record)
         })
     }
 

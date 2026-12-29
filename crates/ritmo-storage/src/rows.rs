@@ -4,24 +4,24 @@ use chrono::{DateTime, NaiveDate, NaiveTime};
 use chrono_tz::Tz;
 use ritmo_app::RepositoryError;
 use ritmo_core::{
-    CalendarEvent, Capacity, CapturedText, DailyPlan, Due, Estimate, EventDraft, EventId,
-    EventKind, InboxItem, InboxItemId, InboxState, LocalDay, PlanItem, PlanItemState, PlanMode,
-    Task, TaskDraft, TaskId, TaskState, TimeSpan, Timestamp, Title, WorkHours,
+    Capacity, CapturedText, DailyPlan, Due, Estimate, EventId, InboxItem, InboxItemId, InboxState,
+    LocalDay, NoteId, PlanItem, PlanItemState, PlanMode, ProjectId, Task, TaskDraft, TaskId,
+    TaskState, Timestamp, Title, WorkHours,
 };
 use rusqlite::Row;
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, RepositoryError>;
 
-fn corrupt(id: &str, what: impl std::fmt::Display) -> RepositoryError {
+pub(crate) fn corrupt(id: &str, what: impl std::fmt::Display) -> RepositoryError {
     RepositoryError::Corrupt(format!("record {id}: {what}"))
 }
 
-fn uuid(id: &str) -> Result<Uuid> {
+pub(crate) fn uuid(id: &str) -> Result<Uuid> {
     Uuid::parse_str(id).map_err(|e| corrupt(id, e))
 }
 
-fn instant(id: &str, micros: i64) -> Result<Timestamp> {
+pub(crate) fn instant(id: &str, micros: i64) -> Result<Timestamp> {
     DateTime::from_timestamp_micros(micros).ok_or_else(|| corrupt(id, "instant out of range"))
 }
 
@@ -30,7 +30,7 @@ fn date(id: &str, text: &str) -> Result<NaiveDate> {
         .map_err(|e| corrupt(id, format!("date {text}: {e}")))
 }
 
-fn timezone(id: &str, name: &str) -> Result<Tz> {
+pub(crate) fn timezone(id: &str, name: &str) -> Result<Tz> {
     name.parse()
         .map_err(|e| corrupt(id, format!("time zone {name}: {e}")))
 }
@@ -51,6 +51,7 @@ pub(crate) struct RawItem {
     pub state: String,
     pub task_id: Option<String>,
     pub event_id: Option<String>,
+    pub note_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub revision: u32,
@@ -64,6 +65,7 @@ impl RawItem {
             state: row.get("state")?,
             task_id: row.get("task_id")?,
             event_id: row.get("event_id")?,
+            note_id: row.get("note_id")?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
             revision: row.get("revision")?,
@@ -73,11 +75,22 @@ impl RawItem {
 
 impl From<&InboxItem> for RawItem {
     fn from(item: &InboxItem) -> Self {
-        let (state, task_id, event_id) = match item.state {
-            InboxState::Pending => ("pending", None, None),
-            InboxState::ConvertedToTask(task) => ("processed", Some(task.to_string()), None),
-            InboxState::ConvertedToEvent(event) => ("processed", None, Some(event.to_string())),
-            InboxState::Archived => ("archived", None, None),
+        let (mut task_id, mut event_id, mut note_id) = (None, None, None);
+        let state = match item.state {
+            InboxState::Pending => "pending",
+            InboxState::Archived => "archived",
+            InboxState::ConvertedToTask(id) => {
+                task_id = Some(id.to_string());
+                "processed"
+            }
+            InboxState::ConvertedToEvent(id) => {
+                event_id = Some(id.to_string());
+                "processed"
+            }
+            InboxState::ConvertedToNote(id) => {
+                note_id = Some(id.to_string());
+                "processed"
+            }
         };
         Self {
             id: item.id.to_string(),
@@ -85,6 +98,7 @@ impl From<&InboxItem> for RawItem {
             state: state.to_owned(),
             task_id,
             event_id,
+            note_id,
             created_at: item.created_at.timestamp_micros(),
             updated_at: item.updated_at.timestamp_micros(),
             revision: item.revision,
@@ -97,15 +111,23 @@ impl TryFrom<RawItem> for InboxItem {
 
     fn try_from(raw: RawItem) -> Result<Self> {
         let id = raw.id.as_str();
-        let state = match (raw.state.as_str(), &raw.task_id, &raw.event_id) {
-            ("pending", None, None) => InboxState::Pending,
-            ("processed", Some(task), None) => {
+        let state = match (
+            raw.state.as_str(),
+            &raw.task_id,
+            &raw.event_id,
+            &raw.note_id,
+        ) {
+            ("pending", None, None, None) => InboxState::Pending,
+            ("processed", Some(task), None, None) => {
                 InboxState::ConvertedToTask(TaskId::from_uuid(uuid(task)?))
             }
-            ("processed", None, Some(event)) => {
+            ("processed", None, None, Some(note)) => {
+                InboxState::ConvertedToNote(NoteId::from_uuid(uuid(note)?))
+            }
+            ("processed", None, Some(event), None) => {
                 InboxState::ConvertedToEvent(EventId::from_uuid(uuid(event)?))
             }
-            ("archived", None, None) => InboxState::Archived,
+            ("archived", None, None, None) => InboxState::Archived,
             (other, ..) => return Err(corrupt(id, format!("state {other}"))),
         };
         Ok(Self {
@@ -134,6 +156,7 @@ pub(crate) struct RawTask {
     pub not_before_date: Option<String>,
     pub not_before_timezone: Option<String>,
     pub waiting_for: Option<String>,
+    pub project_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub revision: u32,
@@ -156,6 +179,7 @@ impl RawTask {
             not_before_date: row.get("not_before_date")?,
             not_before_timezone: row.get("not_before_timezone")?,
             waiting_for: row.get("waiting_for")?,
+            project_id: row.get("project_id")?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
             revision: row.get("revision")?,
@@ -186,6 +210,7 @@ impl From<&Task> for RawTask {
             not_before_date: content.not_before.map(|day| day.date.to_string()),
             not_before_timezone: content.not_before.map(|day| day.timezone.name().to_owned()),
             waiting_for: content.waiting_for.clone(),
+            project_id: content.project.map(|id| id.to_string()),
             created_at: task.created_at.timestamp_micros(),
             updated_at: task.updated_at.timestamp_micros(),
             revision: task.revision,
@@ -212,6 +237,8 @@ impl TryFrom<RawTask> for Task {
         let time = time.transpose()?;
         let due = local_day(id, &raw.due_date, &raw.due_timezone)?.map(|day| Due { day, time });
         let not_before = local_day(id, &raw.not_before_date, &raw.not_before_timezone)?;
+        let project = raw.project_id.as_deref().map(uuid).transpose()?;
+        let project = project.map(ProjectId::from_uuid);
         let estimate = raw
             .estimate_minutes
             .map(Estimate::from_minutes)
@@ -230,6 +257,7 @@ impl TryFrom<RawTask> for Task {
                 not_before,
                 important: raw.important,
                 waiting_for: raw.waiting_for,
+                project,
                 next_action: raw.next_action,
                 details: raw.details,
             },
@@ -360,93 +388,6 @@ impl TryFrom<RawPlanItem> for PlanItem {
                 other => return Err(corrupt(id, format!("plan state {other}"))),
             },
             manual: raw.manual,
-        })
-    }
-}
-
-pub(crate) struct RawEvent {
-    pub id: String,
-    pub title: String,
-    pub starts_at: i64,
-    pub ends_at: i64,
-    pub timezone: String,
-    pub kind: String,
-    pub task_id: Option<String>,
-    pub details: String,
-    pub archived: bool,
-    pub created_at: i64,
-    pub updated_at: i64,
-    pub revision: u32,
-}
-
-impl RawEvent {
-    pub fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
-        Ok(Self {
-            id: row.get("id")?,
-            title: row.get("title")?,
-            starts_at: row.get("starts_at")?,
-            ends_at: row.get("ends_at")?,
-            timezone: row.get("timezone")?,
-            kind: row.get("kind")?,
-            task_id: row.get("task_id")?,
-            details: row.get("details")?,
-            archived: row.get("archived")?,
-            created_at: row.get("created_at")?,
-            updated_at: row.get("updated_at")?,
-            revision: row.get("revision")?,
-        })
-    }
-}
-
-impl From<&CalendarEvent> for RawEvent {
-    fn from(event: &CalendarEvent) -> Self {
-        let content = &event.content;
-        let kind = match content.kind {
-            EventKind::Fixed => "fixed",
-            EventKind::Planned(_) => "planned",
-        };
-        Self {
-            id: event.id.to_string(),
-            title: content.title.as_str().to_owned(),
-            starts_at: content.span.start().timestamp_micros(),
-            ends_at: content.span.end().timestamp_micros(),
-            timezone: content.timezone.name().to_owned(),
-            kind: kind.to_owned(),
-            task_id: event.task().map(|task| task.to_string()),
-            details: content.details.clone(),
-            archived: event.archived,
-            created_at: event.created_at.timestamp_micros(),
-            updated_at: event.updated_at.timestamp_micros(),
-            revision: event.revision,
-        }
-    }
-}
-
-impl TryFrom<RawEvent> for CalendarEvent {
-    type Error = RepositoryError;
-
-    fn try_from(raw: RawEvent) -> Result<Self> {
-        let id = raw.id.as_str();
-        let task = raw.task_id.as_deref().map(uuid).transpose()?;
-        let kind = match (raw.kind.as_str(), task) {
-            ("fixed", None) => EventKind::Fixed,
-            ("planned", task) => EventKind::Planned(task.map(TaskId::from_uuid)),
-            (other, _) => return Err(corrupt(id, format!("kind {other}"))),
-        };
-        let span = TimeSpan::new(instant(id, raw.starts_at)?, instant(id, raw.ends_at)?);
-        Ok(Self {
-            id: EventId::from_uuid(uuid(id)?),
-            archived: raw.archived,
-            created_at: instant(id, raw.created_at)?,
-            updated_at: instant(id, raw.updated_at)?,
-            revision: raw.revision,
-            content: EventDraft {
-                title: Title::new(&raw.title).map_err(|e| corrupt(id, e))?,
-                span: span.map_err(|e| corrupt(id, e))?,
-                timezone: timezone(id, &raw.timezone)?,
-                kind,
-                details: raw.details,
-            },
         })
     }
 }

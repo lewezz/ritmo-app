@@ -4,8 +4,8 @@ use chrono::{Duration, NaiveDate};
 use ritmo_app::Snapshot;
 use ritmo_core::{
     CalendarEvent, DailyPlan, Due, EventId, EventKind, InboxItem, InboxItemId, InboxState, LeftOut,
-    PROVISIONAL_MINUTES, PlanItemState, Rank, Suggestion, Task, TaskId, TaskState, TimeSpan,
-    Timestamp, Title,
+    Note, NoteId, PROVISIONAL_MINUTES, PlanItemState, Project, ProjectId, ProjectState, Rank,
+    Suggestion, Task, TaskId, TaskState, TimeSpan, Timestamp, Title,
 };
 
 use crate::strings;
@@ -16,14 +16,18 @@ pub enum Section {
     Inbox,
     Tasks,
     Agenda,
+    Projects,
+    Notes,
 }
 
 impl Section {
-    pub const ALL: [Section; 4] = [
+    pub const ALL: [Section; 6] = [
         Section::Today,
         Section::Inbox,
         Section::Tasks,
         Section::Agenda,
+        Section::Projects,
+        Section::Notes,
     ];
 
     pub fn title(self) -> &'static str {
@@ -32,6 +36,8 @@ impl Section {
             Section::Inbox => strings::INBOX,
             Section::Tasks => strings::TASKS,
             Section::Agenda => strings::AGENDA,
+            Section::Projects => strings::PROJECTS,
+            Section::Notes => strings::NOTES,
         }
     }
 
@@ -42,6 +48,8 @@ impl Section {
             Section::Inbox => "tray",
             Section::Tasks => "checklist",
             Section::Agenda => "calendar",
+            Section::Projects => "folder",
+            Section::Notes => "note.text",
         }
     }
 
@@ -51,6 +59,13 @@ impl Section {
             Section::Inbox => &[strings::PENDING, strings::ARCHIVED],
             Section::Tasks => &[strings::OPEN, strings::COMPLETED, strings::ARCHIVED],
             Section::Agenda => &[strings::DAY, strings::WEEK, strings::ARCHIVED],
+            Section::Projects => &[
+                strings::ACTIVE,
+                strings::ON_HOLD,
+                strings::COMPLETED,
+                strings::ARCHIVED,
+            ],
+            Section::Notes => &[strings::ACTIVE, strings::ARCHIVED],
         }
     }
 }
@@ -63,6 +78,8 @@ pub struct View {
     pub filter: usize,
     /// First date of the agenda; `None` is the current one.
     pub day: Option<NaiveDate>,
+    /// Project shown instead of the list of projects.
+    pub project: Option<ProjectId>,
 }
 
 /// Dates each filter of the agenda shows at once. Zero if it has no dates.
@@ -76,6 +93,8 @@ pub fn agenda_step(filter: usize) -> i64 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowId {
+    Note(NoteId),
+    Project(ProjectId),
     Event(EventId),
     Item(InboxItemId),
     Task(TaskId),
@@ -106,6 +125,8 @@ impl Row {
 pub enum Action {
     Convert,
     ConvertEvent,
+    ConvertNote,
+    Open,
     Complete,
     Reopen,
     Edit,
@@ -120,9 +141,11 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 13] = [
+    pub const ALL: [Action; 15] = [
         Action::Convert,
         Action::ConvertEvent,
+        Action::ConvertNote,
+        Action::Open,
         Action::Complete,
         Action::Reopen,
         Action::Edit,
@@ -140,6 +163,8 @@ impl Action {
         match self {
             Action::Convert => strings::CONVERT,
             Action::ConvertEvent => strings::CONVERT_EVENT,
+            Action::ConvertNote => strings::CONVERT_NOTE,
+            Action::Open => strings::OPEN_PROJECT,
             Action::Schedule => strings::SCHEDULE,
             Action::Complete => strings::COMPLETE,
             Action::Reopen => strings::REOPEN,
@@ -186,6 +211,14 @@ const ATTENTION_ACTIONS: &[Action] = &[
     Action::Schedule,
 ];
 const EVENT_ACTIONS: &[Action] = &[Action::Edit, Action::Archive];
+const PROJECT_ACTIONS: &[Action] = &[
+    Action::Open,
+    Action::Complete,
+    Action::Edit,
+    Action::Archive,
+];
+const COMPLETED_PROJECT_ACTIONS: &[Action] =
+    &[Action::Open, Action::Reopen, Action::Edit, Action::Archive];
 const COMPLETED_ACTIONS: &[Action] = &[Action::Reopen, Action::Edit, Action::Archive];
 
 /// Button of the card at the top of Today.
@@ -217,6 +250,8 @@ pub struct Card {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Screen {
+    /// Instead of the title of the section.
+    pub heading: Option<String>,
     pub caption: String,
     pub empty: &'static str,
     pub card: Option<Card>,
@@ -251,7 +286,158 @@ pub fn screen(snapshot: &Snapshot, view: View, dates: &dyn DateText) -> Screen {
         Section::Inbox => inbox(snapshot, filter == 1, dates),
         Section::Tasks => tasks(snapshot, filter, dates),
         Section::Agenda => agenda(snapshot, view, dates),
+        Section::Projects => {
+            let open = snapshot
+                .projects
+                .iter()
+                .find(|p| Some(p.id) == view.project);
+            match open {
+                Some(project) => project_screen(project, snapshot, dates),
+                None => projects(snapshot, filter),
+            }
+        }
+        Section::Notes => notes(snapshot, filter == 1, dates),
     }
+}
+
+fn projects(snapshot: &Snapshot, filter: usize) -> Screen {
+    let (state, empty) = match filter {
+        0 => (Some(ProjectState::Active), strings::EMPTY_PROJECTS),
+        1 => (Some(ProjectState::OnHold), strings::EMPTY_PROJECTS_ON_HOLD),
+        2 => (
+            Some(ProjectState::Completed),
+            strings::EMPTY_PROJECTS_COMPLETED,
+        ),
+        _ => (None, strings::EMPTY_PROJECTS_ARCHIVED),
+    };
+    let shown = |project: &&Project| match state {
+        Some(state) => !project.archived && project.content.state == state,
+        None => project.archived,
+    };
+    let rows = snapshot.projects.iter().filter(shown);
+    Screen {
+        heading: None,
+        caption: strings::PROJECTS_CAPTION.to_owned(),
+        empty,
+        card: None,
+        rows: rows.map(|p| project_row(p, snapshot)).collect(),
+    }
+}
+
+fn project_row(project: &Project, snapshot: &Snapshot) -> Row {
+    let content = &project.content;
+    let next = project.next_task(&snapshot.tasks, snapshot.today.date);
+    let next = project.is_active().then(|| match next {
+        Some(task) => strings::next_step(next_action(task)),
+        None => strings::NO_NEXT_STEP.to_owned(),
+    });
+    let open = project.open_tasks(&snapshot.tasks);
+    Row {
+        id: Some(RowId::Project(project.id)),
+        title: content.title.as_str().to_owned(),
+        subtitle: join([
+            next,
+            (open > 0).then(|| strings::open_tasks(open)),
+            content.outcome.clone(),
+        ]),
+        actions: match content.state {
+            _ if project.archived => &[Action::Open, Action::Unarchive],
+            ProjectState::Completed => COMPLETED_PROJECT_ACTIONS,
+            ProjectState::Active | ProjectState::OnHold => PROJECT_ACTIONS,
+        },
+    }
+}
+
+fn project_screen(project: &Project, snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
+    let content = &project.content;
+    let mut own = snapshot.clone();
+    own.tasks.retain(|t| t.content.project == Some(project.id));
+    own.notes.retain(|n| n.content.project == Some(project.id));
+    // So that its rows do not repeat the name of the project.
+    own.projects.clear();
+    let mut rows = Vec::new();
+    for (title, group) in [
+        (strings::PROJECT_OPEN, open_tasks(&own, dates)),
+        (strings::PROJECT_NOTES, notes(&own, false, dates).rows),
+        (strings::PROJECT_DONE, tasks(&own, 1, dates).rows),
+    ] {
+        if !group.is_empty() {
+            rows.push(Row::heading(title));
+            rows.extend(group);
+        }
+    }
+    let paused = content.state == ProjectState::OnHold;
+    let caption = join([
+        paused.then(|| strings::ON_HOLD_LONG.to_owned()),
+        content.outcome.clone(),
+    ]);
+    Screen {
+        heading: Some(content.title.as_str().to_owned()),
+        caption: if caption.is_empty() {
+            strings::PROJECT_CAPTION.to_owned()
+        } else {
+            caption
+        },
+        empty: strings::EMPTY_PROJECT,
+        card: None,
+        rows,
+    }
+}
+
+/// Last edited first.
+fn notes(snapshot: &Snapshot, archived: bool, dates: &dyn DateText) -> Screen {
+    let mut notes: Vec<&Note> = snapshot
+        .notes
+        .iter()
+        .filter(|note| note.archived == archived)
+        .collect();
+    notes.sort_by_key(|note| (std::cmp::Reverse(note.updated_at), note.id));
+    let rows = notes.into_iter().map(|note| {
+        let content = &note.content;
+        let body = single_line(content.body.as_str());
+        let edited = strings::edited_on(&dates.day(local_date(note.updated_at, snapshot)));
+        let project = project_title(content.project, snapshot);
+        let (title, preview) = match &content.title {
+            Some(title) => (title.as_str().to_owned(), Some(body)),
+            None => (body, None),
+        };
+        Row {
+            id: Some(RowId::Note(note.id)),
+            title,
+            subtitle: join([Some(edited), project, preview]),
+            actions: if archived {
+                &[Action::Unarchive]
+            } else {
+                &[Action::Edit, Action::Archive]
+            },
+        }
+    });
+    Screen {
+        heading: None,
+        caption: strings::NOTES_CAPTION.to_owned(),
+        empty: if archived {
+            strings::EMPTY_NOTES_ARCHIVED
+        } else {
+            strings::EMPTY_NOTES
+        },
+        card: None,
+        rows: rows.collect(),
+    }
+}
+
+fn project_title(id: Option<ProjectId>, snapshot: &Snapshot) -> Option<String> {
+    let project = snapshot.projects.iter().find(|p| Some(p.id) == id)?;
+    let name = strings::in_project(project.content.title.as_str());
+    let paused = project.content.state == ProjectState::OnHold;
+    let paused = paused.then(|| strings::PROJECT_ON_HOLD.to_owned());
+    Some(join([Some(name), paused]))
+}
+
+/// What to do now for a task: its first step or, without one, the task.
+fn next_action(task: &Task) -> &str {
+    let content = &task.content;
+    let step = content.next_action.as_deref();
+    step.unwrap_or(content.title.as_str())
 }
 
 /// How long to reserve for a task and, if the planner found it, when.
@@ -277,6 +463,7 @@ fn agenda(snapshot: &Snapshot, view: View, dates: &dyn DateText) -> Screen {
             ..event_row(event, snapshot, dates)
         });
         return Screen {
+            heading: None,
             caption: strings::AGENDA_ARCHIVED_CAPTION.to_owned(),
             empty: strings::EMPTY_AGENDA_ARCHIVED,
             card: None,
@@ -305,6 +492,7 @@ fn agenda(snapshot: &Snapshot, view: View, dates: &dyn DateText) -> Screen {
         (caption, strings::EMPTY_WEEK)
     };
     Screen {
+        heading: None,
         caption,
         empty,
         card: None,
@@ -431,6 +619,7 @@ fn today(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
     }
     rows.extend(events.map(|event| event_row(event, snapshot, dates)));
     Screen {
+        heading: None,
         caption: String::new(),
         empty: strings::EMPTY_TODAY,
         card: card(snapshot, dates),
@@ -545,7 +734,7 @@ fn card(snapshot: &Snapshot, dates: &dyn DateText) -> Option<Card> {
     let act = |action| CardButton::Task(action, task.id);
     Some(Card {
         label: strings::NEXT_ACTION,
-        title: content.next_action.as_deref().unwrap_or(title).to_owned(),
+        title: next_action(task).to_owned(),
         text: lines.join("\n"),
         buttons: vec![
             act(Action::Complete),
@@ -576,7 +765,12 @@ fn inbox(snapshot: &Snapshot, archived: bool, dates: &dyn DateText) -> Screen {
         (
             InboxState::Pending,
             strings::EMPTY_INBOX,
-            &[Action::Convert, Action::ConvertEvent, Action::Archive],
+            &[
+                Action::Convert,
+                Action::ConvertEvent,
+                Action::ConvertNote,
+                Action::Archive,
+            ],
         )
     };
     let rows = snapshot
@@ -591,6 +785,7 @@ fn inbox(snapshot: &Snapshot, archived: bool, dates: &dyn DateText) -> Screen {
         })
         .collect();
     Screen {
+        heading: None,
         caption: strings::INBOX_CAPTION.to_owned(),
         empty,
         card: None,
@@ -631,6 +826,7 @@ fn tasks(snapshot: &Snapshot, filter: usize, dates: &dyn DateText) -> Screen {
         }
     };
     Screen {
+        heading: None,
         caption: strings::TASKS_CAPTION.to_owned(),
         empty,
         card: None,
@@ -716,6 +912,7 @@ fn task_row(task: &Task, snapshot: &Snapshot, dates: &dyn DateText) -> Row {
         subtitle: join([
             Some(facts(task, snapshot, dates)),
             step.map(strings::first_step),
+            project_title(task.content.project, snapshot),
         ]),
         actions: &[],
     }
@@ -749,8 +946,8 @@ mod tests {
     use chrono::{NaiveTime, TimeZone, Utc};
     use ritmo_app::Today;
     use ritmo_core::{
-        Capacity, CapturedText, Estimate, EventDraft, LocalDay, PlanMode, PlanningInput, TaskDraft,
-        propose,
+        Capacity, CapturedText, Estimate, EventDraft, LocalDay, NoteDraft, PlanMode, PlanningInput,
+        ProjectDraft, TaskDraft, propose,
     };
 
     struct Iso;
@@ -800,6 +997,7 @@ mod tests {
             hours: None,
             tasks: &tasks,
             events: &[],
+            on_hold: &[],
             kept: &kept,
             excluded: &[],
             suggest: plan.is_none(),
@@ -809,6 +1007,8 @@ mod tests {
             inbox,
             tasks,
             events: vec![],
+            notes: vec![],
+            projects: vec![],
             today: Today {
                 date: now().date_naive(),
                 timezone: chrono_tz::Europe::Madrid,
@@ -845,6 +1045,7 @@ mod tests {
             section,
             filter,
             day: None,
+            project: None,
         };
         screen(snapshot, view, &Iso)
     }
@@ -1056,9 +1257,71 @@ mod tests {
             section: Section::Agenda,
             filter: 0,
             day: NaiveDate::from_ymd_opt(2026, 12, 29),
+            project: None,
         };
         let empty = screen(&snapshot, tomorrow, &Iso);
         assert!(empty.rows.is_empty() && empty.empty == strings::EMPTY_DAY);
+    }
+
+    #[test]
+    fn projects_say_their_next_step_and_open_to_their_contents() {
+        let draft = |title: &str, state| ProjectDraft {
+            title: Title::new(title).unwrap(),
+            outcome: None,
+            state,
+        };
+        let project =
+            |title, state| Project::create(ProjectId::random(), draft(title, state), now());
+        let house = project("House", ProjectState::Active);
+        let id = house.id;
+        let mut first = task("Call", Some(1), 0);
+        first.content.project = Some(id);
+        first.content.next_action = Some("Find the number".into());
+        let mut done = task("Search", None, 0).complete(now()).unwrap();
+        done.content.project = Some(id);
+        let mut snapshot = snapshot(vec![first, done, task("Other", None, 0)], vec![]);
+        snapshot.projects = vec![
+            house,
+            project("Garden", ProjectState::Active),
+            project("Boat", ProjectState::OnHold),
+        ];
+        let note = |body: &str, project| NoteDraft {
+            title: None,
+            body: CapturedText::new(body).unwrap(),
+            project,
+        };
+        snapshot.notes = vec![
+            Note::create(NoteId::random(), note("Plans\n of it", Some(id)), now()),
+            Note::create(NoteId::random(), note("Loose", None), now()),
+        ];
+        let list = show(&snapshot, Section::Projects, 0);
+        assert_eq!(titles(&list), ["House", "Garden"]);
+        assert_eq!(list.rows[0].subtitle, "next: Find the number · 1 open task");
+        assert_eq!(list.rows[1].subtitle, strings::NO_NEXT_STEP);
+        assert_eq!(titles(&show(&snapshot, Section::Projects, 1)), ["Boat"]);
+        let view = View {
+            section: Section::Projects,
+            filter: 0,
+            day: None,
+            project: Some(id),
+        };
+        let open = screen(&snapshot, view, &Iso);
+        assert_eq!(open.heading.as_deref(), Some("House"));
+        assert_eq!(
+            titles(&open),
+            [
+                "Open tasks",
+                "Call",
+                "Notes",
+                "Plans of it",
+                "Done",
+                "Search"
+            ]
+        );
+        assert!(!open.rows[3].subtitle.contains("House"));
+        let all = show(&snapshot, Section::Notes, 0);
+        assert_eq!(all.rows.len(), 2);
+        assert!(all.rows.iter().any(|r| r.subtitle.contains("in “House”")));
     }
 
     #[test]

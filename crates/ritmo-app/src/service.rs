@@ -2,11 +2,12 @@ use chrono::NaiveDate;
 use chrono_tz::Tz;
 use ritmo_core::{
     CalendarEvent, Capacity, CapturedText, DailyPlan, DomainError, EventDraft, EventId, InboxItem,
-    InboxItemId, LocalDay, PlanItem, PlanItemState, PlanMode, PlanningInput, PlanningProposal,
+    InboxItemId, LocalDay, Note, NoteDraft, NoteId, PlanItem, PlanItemState, PlanMode,
+    PlanningInput, PlanningProposal, Project, ProjectDraft, ProjectId, ProjectState, Record,
     Revision, Task, TaskDraft, TaskId, TaskState, Timestamp, WorkHours, is_available, propose,
 };
 
-use crate::{AppError, Clock, PlanChange, Repository, RepositoryError};
+use crate::{AnyRecord, AppError, Clock, PlanChange, Records, Repository, RepositoryError};
 
 /// Available time assumed until the user says otherwise. Product hypothesis.
 const DEFAULT_CAPACITY_MINUTES: u32 = 120;
@@ -19,10 +20,15 @@ pub enum UndoKind {
     Capture,
     Convert,
     ConvertToEvent,
+    ConvertToNote,
     CreateTask,
     CreateEvent,
-    EditTask,
-    EditEvent,
+    CreateNote,
+    CreateProject,
+    /// Of any kind of record.
+    Edit,
+    CompleteProject,
+    ReopenProject,
     CompleteTask,
     ReopenTask,
     Archive,
@@ -56,6 +62,8 @@ pub struct Snapshot {
     pub tasks: Vec<Task>,
     /// Archived ones included.
     pub events: Vec<CalendarEvent>,
+    pub notes: Vec<Note>,
+    pub projects: Vec<Project>,
     pub today: Today,
     pub undo: Option<UndoKind>,
 }
@@ -65,19 +73,19 @@ enum Reversal {
     /// Created by the action: undoing archives it, so that no text is lost.
     ArchiveItem(InboxItemId),
     ArchiveTask(TaskId),
-    ArchiveEvent(EventId),
+    ArchiveRecord(AnyRecord),
     RestoreItem(InboxItem),
     /// The second one restores the plan if the action changed it.
     RestoreTask(Task, Option<PlanChange>),
     RestorePlan(PlanChange),
-    RestoreEvent(CalendarEvent),
+    RestoreRecord(AnyRecord),
     RevertConversion {
         item: InboxItem,
         task: TaskId,
     },
-    RevertEventConversion {
+    RevertToItem {
         item: InboxItem,
-        event: EventId,
+        record: AnyRecord,
     },
 }
 
@@ -109,13 +117,16 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
     pub fn snapshot(&self) -> Result<Snapshot, AppError> {
         let now = self.clock.now();
         let tasks = self.repository.tasks()?;
-        let events = self.repository.events()?;
+        let events = self.repository.all()?;
+        let projects = self.repository.all()?;
         Ok(Snapshot {
             now,
             inbox: self.repository.inbox_items()?,
-            today: self.today(now, &tasks, &events)?,
+            today: self.today(now, &tasks, &events, &projects)?,
             tasks,
             events,
+            notes: self.repository.all()?,
+            projects,
             undo: self.undo.last().map(|entry| entry.kind),
         })
     }
@@ -159,21 +170,47 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
         id: InboxItemId,
         draft: EventDraft,
     ) -> Result<EventId, AppError> {
-        let now = self.clock.now();
+        let event = CalendarEvent::create(EventId::random(), draft, self.clock.now());
+        let id_of_event = event.id;
+        self.convert_to_record(UndoKind::ConvertToEvent, id, event, |item, now| {
+            item.convert_to_event(id_of_event, now)
+        })?;
+        Ok(id_of_event)
+    }
+
+    /// A note only needs its text, so the captured one is enough.
+    pub fn convert_to_note(&mut self, id: InboxItemId) -> Result<NoteId, AppError> {
+        let draft = NoteDraft {
+            title: None,
+            body: self.item(id)?.text,
+            project: None,
+        };
+        let note = Note::create(NoteId::random(), draft, self.clock.now());
+        let id_of_note = note.id;
+        self.convert_to_record(UndoKind::ConvertToNote, id, note, |item, now| {
+            item.convert_to_note(id_of_note, now)
+        })?;
+        Ok(id_of_note)
+    }
+
+    fn convert_to_record(
+        &mut self,
+        kind: UndoKind,
+        id: InboxItemId,
+        record: impl Into<AnyRecord>,
+        convert: impl FnOnce(&InboxItem, Timestamp) -> Result<InboxItem, DomainError>,
+    ) -> Result<(), AppError> {
         let before = self.item(id)?;
-        let event = CalendarEvent::create(EventId::random(), draft, now);
-        let after = before.convert_to_event(event.id, now)?;
+        let after = convert(&before, self.clock.now())?;
+        let record = record.into();
         self.repository
-            .convert_to_event(&after, before.revision, &event)?;
-        self.push(
-            UndoKind::ConvertToEvent,
-            after.revision,
-            Reversal::RevertEventConversion {
-                item: before,
-                event: event.id,
-            },
-        );
-        Ok(event.id)
+            .convert_to_record(&after, before.revision, &record)?;
+        let reversal = Reversal::RevertToItem {
+            item: before,
+            record,
+        };
+        self.push(kind, after.revision, reversal);
+        Ok(())
     }
 
     pub fn archive_item(&mut self, id: InboxItemId) -> Result<(), AppError> {
@@ -203,7 +240,7 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
         expected: Revision,
         draft: TaskDraft,
     ) -> Result<(), AppError> {
-        self.change_task(UndoKind::EditTask, id, |task, now| {
+        self.change_task(UndoKind::Edit, id, |task, now| {
             if task.revision != expected {
                 return Err(RepositoryError::Conflict.into());
             }
@@ -224,37 +261,107 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
 
     /// Adds an appointment or a time block. Overlapping others is allowed.
     pub fn create_event(&mut self, draft: EventDraft) -> Result<EventId, AppError> {
-        let event = CalendarEvent::create(EventId::random(), draft, self.clock.now());
-        self.repository.insert_event(&event)?;
-        self.push(
-            UndoKind::CreateEvent,
-            event.revision,
-            Reversal::ArchiveEvent(event.id),
-        );
-        Ok(event.id)
+        self.create(UndoKind::CreateEvent, EventId::random(), draft)
     }
 
-    /// `expected` is the revision shown in the editor, as in [`Ritmo::edit_task`].
-    pub fn edit_event(
+    pub fn create_note(&mut self, draft: NoteDraft) -> Result<NoteId, AppError> {
+        self.create(UndoKind::CreateNote, NoteId::random(), draft)
+    }
+
+    pub fn create_project(&mut self, draft: ProjectDraft) -> Result<ProjectId, AppError> {
+        self.create(UndoKind::CreateProject, ProjectId::random(), draft)
+    }
+
+    /// Completes or reopens a project. Its tasks stay as they are.
+    pub fn set_project_state(
         &mut self,
-        id: EventId,
-        expected: Revision,
-        draft: EventDraft,
+        id: ProjectId,
+        state: ProjectState,
     ) -> Result<(), AppError> {
-        self.change_event(UndoKind::EditEvent, id, |event, now| {
-            if event.revision != expected {
-                return Err(RepositoryError::Conflict.into());
-            }
-            Ok(event.edit(draft, now)?)
+        let kind = match state {
+            ProjectState::Completed => UndoKind::CompleteProject,
+            ProjectState::Active | ProjectState::OnHold => UndoKind::ReopenProject,
+        };
+        self.change(kind, id, |project: &Project, now| {
+            let content = ProjectDraft {
+                state,
+                ..project.content.clone()
+            };
+            Ok(project.edit(content, now)?)
         })
     }
 
-    pub fn archive_event(&mut self, id: EventId) -> Result<(), AppError> {
-        self.change_event(UndoKind::Archive, id, |e, now| Ok(e.archive(now)?))
+    /// `expected` is the revision shown in the editor, as in [`Ritmo::edit_task`].
+    pub fn edit<I, D>(&mut self, id: I, expected: Revision, draft: D) -> Result<(), AppError>
+    where
+        R: Records<I, D>,
+        I: Copy,
+        D: Clone,
+        AnyRecord: From<Record<I, D>>,
+    {
+        self.change(UndoKind::Edit, id, |record: &Record<I, D>, now| {
+            if record.revision != expected {
+                return Err(RepositoryError::Conflict.into());
+            }
+            Ok(record.edit(draft, now)?)
+        })
     }
 
-    pub fn unarchive_event(&mut self, id: EventId) -> Result<(), AppError> {
-        self.change_event(UndoKind::Unarchive, id, |e, now| Ok(e.unarchive(now)?))
+    pub fn archive<I, D>(&mut self, id: I) -> Result<(), AppError>
+    where
+        R: Records<I, D>,
+        I: Copy,
+        D: Clone,
+        AnyRecord: From<Record<I, D>>,
+    {
+        self.change(UndoKind::Archive, id, |r: &Record<I, D>, now| {
+            Ok(r.archive(now)?)
+        })
+    }
+
+    pub fn unarchive<I, D>(&mut self, id: I) -> Result<(), AppError>
+    where
+        R: Records<I, D>,
+        I: Copy,
+        D: Clone,
+        AnyRecord: From<Record<I, D>>,
+    {
+        self.change(UndoKind::Unarchive, id, |r: &Record<I, D>, now| {
+            Ok(r.unarchive(now)?)
+        })
+    }
+
+    fn create<I, D>(&mut self, kind: UndoKind, id: I, draft: D) -> Result<I, AppError>
+    where
+        R: Records<I, D>,
+        I: Copy,
+        D: Clone,
+        AnyRecord: From<Record<I, D>>,
+    {
+        let record = Record::create(id, draft, self.clock.now());
+        self.repository.insert(&record)?;
+        let revision = record.revision;
+        self.push(kind, revision, Reversal::ArchiveRecord(record.into()));
+        Ok(id)
+    }
+
+    fn change<I, D>(
+        &mut self,
+        kind: UndoKind,
+        id: I,
+        change: impl FnOnce(&Record<I, D>, Timestamp) -> Result<Record<I, D>, AppError>,
+    ) -> Result<(), AppError>
+    where
+        R: Records<I, D>,
+        I: Copy,
+        AnyRecord: From<Record<I, D>>,
+    {
+        let before = self.repository.get(id)?.ok_or(AppError::NotFound)?;
+        let after = change(&before, self.clock.now())?;
+        self.repository.update(&after, before.revision)?;
+        let revision = after.revision;
+        self.push(kind, revision, Reversal::RestoreRecord(before.into()));
+        Ok(())
     }
 
     /// Makes the plan of today from a new proposal. What the user chose or
@@ -267,7 +374,8 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
     ) -> Result<(), AppError> {
         let now = self.clock.now();
         let tasks = self.repository.tasks()?;
-        let events = self.repository.events()?;
+        let events: Vec<CalendarEvent> = self.repository.all()?;
+        let on_hold = on_hold(&self.repository.all()?);
         self.change_plan(|plan| {
             let kept: Vec<TaskId> = plan
                 .items
@@ -284,6 +392,7 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
                 hours,
                 tasks: &tasks,
                 events: &events,
+                on_hold: &on_hold,
                 kept: &kept,
                 excluded: &excluded,
                 suggest: true,
@@ -392,13 +501,18 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
             Reversal::RestoreTask(before, plan) => {
                 repository.update_task(before, revision, plan.as_ref())?;
             }
-            Reversal::ArchiveEvent(id) => {
-                let event = repository.event(*id)?.ok_or(AppError::NotFound)?;
-                repository.update_event(&event.archive(now)?, revision)?;
-            }
-            Reversal::RestoreEvent(before) => repository.update_event(before, revision)?,
-            Reversal::RevertEventConversion { item, event } => {
-                repository.revert_event_conversion(item, revision, *event, 1)?;
+            Reversal::ArchiveRecord(record) => match record {
+                AnyRecord::Event(r) => repository.update(&r.archive(now)?, revision)?,
+                AnyRecord::Note(r) => repository.update(&r.archive(now)?, revision)?,
+                AnyRecord::Project(r) => repository.update(&r.archive(now)?, revision)?,
+            },
+            Reversal::RestoreRecord(before) => match before {
+                AnyRecord::Event(r) => repository.update(r, revision)?,
+                AnyRecord::Note(r) => repository.update(r, revision)?,
+                AnyRecord::Project(r) => repository.update(r, revision)?,
+            },
+            Reversal::RevertToItem { item, record } => {
+                repository.revert_to_item(item, revision, record)?;
             }
             Reversal::RestorePlan(change) => repository.change_plan(change)?,
             Reversal::RevertConversion { item, task } => {
@@ -419,19 +533,6 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
         let after = change(&before, self.clock.now())?;
         self.repository.update_inbox_item(&after, before.revision)?;
         self.push(kind, after.revision, Reversal::RestoreItem(before));
-        Ok(())
-    }
-
-    fn change_event(
-        &mut self,
-        kind: UndoKind,
-        id: EventId,
-        change: impl FnOnce(&CalendarEvent, Timestamp) -> Result<CalendarEvent, AppError>,
-    ) -> Result<(), AppError> {
-        let before = self.repository.event(id)?.ok_or(AppError::NotFound)?;
-        let after = change(&before, self.clock.now())?;
-        self.repository.update_event(&after, before.revision)?;
-        self.push(kind, after.revision, Reversal::RestoreEvent(before));
         Ok(())
     }
 
@@ -528,6 +629,7 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
         now: Timestamp,
         tasks: &[Task],
         events: &[CalendarEvent],
+        projects: &[Project],
     ) -> Result<Today, AppError> {
         let timezone = self.clock.timezone();
         let date = now.with_timezone(&timezone).date_naive();
@@ -545,6 +647,7 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
             hours,
             tasks,
             events,
+            on_hold: &on_hold(projects),
             kept: &kept,
             excluded: &[],
             suggest: plan.is_none(),
@@ -596,4 +699,9 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
             reversal,
         });
     }
+}
+
+fn on_hold(projects: &[Project]) -> Vec<ProjectId> {
+    let paused = |project: &&Project| project.content.state == ProjectState::OnHold;
+    projects.iter().filter(paused).map(|p| p.id).collect()
 }

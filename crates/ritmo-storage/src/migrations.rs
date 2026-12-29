@@ -12,6 +12,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_inbox_and_tasks.sql"),
     include_str!("../migrations/0002_daily_plan.sql"),
     include_str!("../migrations/0003_calendar.sql"),
+    include_str!("../migrations/0004_notes_and_projects.sql"),
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), RepositoryError> {
@@ -113,6 +114,31 @@ mod tests {
                 (" Call ".into(), "pending".into(), None, 1),
             ]
         );
+    }
+
+    #[test]
+    fn entries_made_appointments_before_notes_existed_are_kept() {
+        let mut db = Connection::open_in_memory().unwrap();
+        apply(&mut db, &MIGRATIONS[..3]).unwrap();
+        db.execute_batch(
+            "INSERT INTO calendar_events
+                 (id, title, starts_at, ends_at, timezone, kind, details, archived,
+                  created_at, updated_at, revision)
+             VALUES ('e', 'Dentist', 1, 2, 'UTC', 'fixed', '', 0, 1, 1, 1);
+             INSERT INTO inbox_items
+                 (id, raw_text, state, event_id, created_at, updated_at, revision)
+             VALUES ('i', 'dentist', 'processed', 'e', 1, 2, 2)",
+        )
+        .unwrap();
+        migrate(&mut db).unwrap();
+        let row: (String, String, Option<String>) = db
+            .query_row(
+                "SELECT raw_text, event_id, note_id FROM inbox_items",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("dentist".into(), "e".into(), None));
     }
 
     #[test]

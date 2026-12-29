@@ -191,7 +191,7 @@ fn postponing_waiting_and_archiving_leave_today() {
     assert_eq!(snapshot.today.proposal.attention[0].task, a);
 
     use UndoKind::*;
-    for expected in [Archive, EditTask, Postpone] {
+    for expected in [Archive, Edit, Postpone] {
         assert_eq!(app.undo().unwrap(), expected);
     }
     assert_eq!(selected(&app), [a, b, d]);

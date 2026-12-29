@@ -2,12 +2,20 @@ use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
 use ritmo_core::{
-    Capacity, EventDraft, EventId, InboxItemId, LocalDay, PlanMode, Revision, TaskDraft, TaskId,
-    WorkHours,
+    Capacity, EventDraft, EventId, InboxItemId, LocalDay, NoteDraft, NoteId, PlanMode,
+    ProjectDraft, ProjectId, ProjectState, Revision, TaskDraft, TaskId, WorkHours,
 };
 use thiserror::Error;
 
 use crate::{AppError, Clock, Repository, Ritmo, Snapshot};
+
+/// Identifier of a record of any kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordId {
+    Event(EventId),
+    Note(NoteId),
+    Project(ProjectId),
+}
 
 /// Requests the UI can make. One command produces exactly one [`Event::Finished`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +25,7 @@ pub enum Command {
     SaveDraft(String),
     Convert(InboxItemId, TaskDraft),
     ConvertToEvent(InboxItemId, EventDraft),
+    ConvertToNote(InboxItemId),
     ArchiveItem(InboxItemId),
     UnarchiveItem(InboxItemId),
     CreateTask(TaskDraft),
@@ -28,8 +37,13 @@ pub enum Command {
     PostponeTask(TaskId, LocalDay),
     CreateEvent(EventDraft),
     EditEvent(EventId, Revision, EventDraft),
-    ArchiveEvent(EventId),
-    UnarchiveEvent(EventId),
+    CreateNote(NoteDraft),
+    EditNote(NoteId, Revision, NoteDraft),
+    CreateProject(ProjectDraft),
+    EditProject(ProjectId, Revision, ProjectDraft),
+    SetProjectState(ProjectId, ProjectState),
+    ArchiveRecord(RecordId),
+    UnarchiveRecord(RecordId),
     PlanToday(Capacity, PlanMode, Option<WorkHours>),
     AddToToday(TaskId),
     RemoveFromToday(TaskId),
@@ -141,9 +155,23 @@ fn run<R: Repository, C: Clock>(ritmo: &mut Ritmo<R, C>, command: Command) -> Re
         Command::UnarchiveTask(id) => ritmo.unarchive_task(id),
         Command::PostponeTask(id, day) => ritmo.postpone_task(id, day),
         Command::CreateEvent(draft) => ritmo.create_event(draft).map(drop),
-        Command::EditEvent(id, revision, draft) => ritmo.edit_event(id, revision, draft),
-        Command::ArchiveEvent(id) => ritmo.archive_event(id),
-        Command::UnarchiveEvent(id) => ritmo.unarchive_event(id),
+        Command::EditEvent(id, revision, draft) => ritmo.edit(id, revision, draft),
+        Command::ConvertToNote(id) => ritmo.convert_to_note(id).map(drop),
+        Command::CreateNote(draft) => ritmo.create_note(draft).map(drop),
+        Command::EditNote(id, revision, draft) => ritmo.edit(id, revision, draft),
+        Command::CreateProject(draft) => ritmo.create_project(draft).map(drop),
+        Command::EditProject(id, revision, draft) => ritmo.edit(id, revision, draft),
+        Command::SetProjectState(id, state) => ritmo.set_project_state(id, state),
+        Command::ArchiveRecord(id) => match id {
+            RecordId::Event(id) => ritmo.archive(id),
+            RecordId::Note(id) => ritmo.archive(id),
+            RecordId::Project(id) => ritmo.archive(id),
+        },
+        Command::UnarchiveRecord(id) => match id {
+            RecordId::Event(id) => ritmo.unarchive(id),
+            RecordId::Note(id) => ritmo.unarchive(id),
+            RecordId::Project(id) => ritmo.unarchive(id),
+        },
         Command::PlanToday(capacity, mode, hours) => ritmo.plan_today(capacity, mode, hours),
         Command::AddToToday(id) => ritmo.add_to_today(id),
         Command::RemoveFromToday(id) => ritmo.remove_from_today(id),

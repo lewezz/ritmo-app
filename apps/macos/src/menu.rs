@@ -78,6 +78,9 @@ pub fn install(app: &NSApplication, target: &AnyObject, mtm: MainThreadMarker) {
     b.item(&menu, strings::NEW_TASK, sel!(newTask:), "N", own);
     b.item(&menu, strings::NEW_EVENT, sel!(newEvent:), "n", own)
         .setKeyEquivalentModifierMask(command | NSEventModifierFlags::Option);
+    b.item(&menu, strings::NEW_NOTE, sel!(newNote:), "n", own)
+        .setKeyEquivalentModifierMask(command | NSEventModifierFlags::Control);
+    b.item(&menu, strings::NEW_PROJECT, sel!(newProject:), "", own);
     b.separator(&menu);
     b.item(&menu, strings::MENU_CLOSE, sel!(performClose:), "w", None);
 
@@ -96,6 +99,11 @@ pub fn install(app: &NSApplication, target: &AnyObject, mtm: MainThreadMarker) {
         let (key, extra) = match action {
             Action::Convert => ("t", NSEventModifierFlags::empty()),
             Action::ConvertEvent => ("T", NSEventModifierFlags::Shift),
+            Action::ConvertNote => (
+                "T",
+                NSEventModifierFlags::Shift | NSEventModifierFlags::Control,
+            ),
+            Action::Open => ("o", NSEventModifierFlags::empty()),
             Action::Schedule => ("b", NSEventModifierFlags::empty()),
             Action::Complete => ("d", NSEventModifierFlags::empty()),
             Action::Reopen => ("r", NSEventModifierFlags::empty()),

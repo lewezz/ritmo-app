@@ -1,4 +1,4 @@
-use crate::{CapturedText, DomainError, EventId, InboxItemId, Revision, TaskId, Timestamp};
+use crate::{CapturedText, DomainError, EventId, InboxItemId, NoteId, Revision, TaskId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboxState {
@@ -7,6 +7,7 @@ pub enum InboxState {
     ConvertedToTask(TaskId),
     /// Turned into an appointment, also keeping the text.
     ConvertedToEvent(EventId),
+    ConvertedToNote(NoteId),
     Archived,
 }
 
@@ -43,6 +44,10 @@ impl InboxItem {
             InboxState::ConvertedToEvent(event),
             now,
         )
+    }
+
+    pub fn convert_to_note(&self, note: NoteId, now: Timestamp) -> Result<Self, DomainError> {
+        self.transition(InboxState::Pending, InboxState::ConvertedToNote(note), now)
     }
 
     pub fn archive(&self, now: Timestamp) -> Result<Self, DomainError> {

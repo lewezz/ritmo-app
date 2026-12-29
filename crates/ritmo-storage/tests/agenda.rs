@@ -85,15 +85,15 @@ fn events_are_created_edited_archived_and_undone() {
     let draft = event("Dentist", at(10, 0), at(11, 0), EventKind::Fixed);
     let id = app.create_event(draft.clone()).unwrap();
     let moved = event("Dentist", at(12, 0), at(13, 0), EventKind::Fixed);
-    app.edit_event(id, 1, moved.clone()).unwrap();
+    app.edit(id, 1, moved.clone()).unwrap();
     // A form opened before that edit cannot overwrite it.
     assert!(matches!(
-        app.edit_event(id, 1, draft.clone()),
+        app.edit(id, 1, draft.clone()),
         Err(AppError::Repository(RepositoryError::Conflict))
     ));
-    app.archive_event(id).unwrap();
+    app.archive(id).unwrap();
     assert!(matches!(
-        app.archive_event(id),
+        app.archive(id),
         Err(AppError::Domain(DomainError::InvalidTransition))
     ));
     let before = events(&app);
@@ -101,14 +101,14 @@ fn events_are_created_edited_archived_and_undone() {
     drop(app);
     let mut app = world.open();
     assert_eq!(events(&app), before);
-    app.unarchive_event(id).unwrap();
+    app.unarchive(id).unwrap();
 
     let mut app = world.open();
     let second = app.create_event(draft.clone()).unwrap();
-    app.edit_event(second, 1, moved).unwrap();
-    app.archive_event(second).unwrap();
+    app.edit(second, 1, moved).unwrap();
+    app.archive(second).unwrap();
     use UndoKind::*;
-    for expected in [Archive, EditEvent] {
+    for expected in [Archive, Edit] {
         assert_eq!(app.undo().unwrap(), expected);
     }
     let restored = events(&app).into_iter().find(|e| e.id == second).unwrap();
@@ -139,7 +139,7 @@ fn an_entry_becomes_an_appointment_and_back() {
     // Edited in another session: undoing would lose that edit.
     let id = app.convert_to_event(item, draft.clone()).unwrap();
     let moved = event("Dentist", at(12, 0), at(13, 0), EventKind::Fixed);
-    world.open().edit_event(id, 1, moved).unwrap();
+    world.open().edit(id, 1, moved).unwrap();
     assert!(matches!(
         app.undo(),
         Err(AppError::Repository(RepositoryError::Conflict))

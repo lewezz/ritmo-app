@@ -15,9 +15,11 @@ use objc2_app_kit::{
 use objc2_foundation::{NSDate, NSString};
 use ritmo_app::Command;
 use ritmo_core::{
-    Due, Estimate, InboxItem, InboxItemId, LocalDay, Revision, Task, TaskDraft, TaskId, Title,
+    Due, Estimate, InboxItem, InboxItemId, LocalDay, Project, ProjectId, Revision, Task, TaskDraft,
+    TaskId, Title,
 };
 
+use crate::forms::{Choice, project_choice};
 use crate::sheet::{Frame, checkbox, field, form_grid};
 use crate::window::{activate, spacer, stack};
 use crate::{presenter, strings, system};
@@ -155,6 +157,7 @@ pub struct Editor {
     important: Retained<NSButton>,
     not_before: DayField,
     waiting: Retained<NSTextField>,
+    project: Choice<Option<ProjectId>>,
     details: Retained<NSTextView>,
 }
 
@@ -167,6 +170,7 @@ struct Form<'a> {
     important: bool,
     not_before: Option<LocalDay>,
     waiting: &'a str,
+    project: Option<ProjectId>,
     details: &'a str,
 }
 
@@ -193,6 +197,7 @@ fn parse(form: Form<'_>) -> Result<TaskDraft, String> {
         important: form.important,
         not_before: form.not_before,
         waiting_for: Some(form.waiting.to_owned()),
+        project: form.project,
     })
 }
 
@@ -210,16 +215,30 @@ fn choose_due(date: NaiveDate, time: Option<NaiveTime>, original: Option<Due>) -
 }
 
 impl Editor {
-    pub fn create(target: &AnyObject, mtm: MainThreadMarker) -> Self {
-        Self::build(Purpose::Create, strings::EDITOR_CREATE, None, target, mtm)
+    /// `project` is the one proposed for the task.
+    pub fn create(
+        project: Option<ProjectId>,
+        projects: &[Project],
+        target: &AnyObject,
+        mtm: MainThreadMarker,
+    ) -> Self {
+        let choice = project_choice(projects, project, mtm);
+        let heading = strings::EDITOR_CREATE;
+        Self::build(Purpose::Create, heading, None, choice, target, mtm)
     }
 
-    pub fn convert(item: &InboxItem, target: &AnyObject, mtm: MainThreadMarker) -> Self {
+    pub fn convert(
+        item: &InboxItem,
+        projects: &[Project],
+        target: &AnyObject,
+        mtm: MainThreadMarker,
+    ) -> Self {
         let text = item.text.as_str();
         let editor = Self::build(
             Purpose::Convert(item.id),
             strings::EDITOR_CONVERT,
             Some(text),
+            project_choice(projects, None, mtm),
             target,
             mtm,
         );
@@ -229,11 +248,17 @@ impl Editor {
         editor
     }
 
-    pub fn edit(task: &Task, target: &AnyObject, mtm: MainThreadMarker) -> Self {
+    pub fn edit(
+        task: &Task,
+        projects: &[Project],
+        target: &AnyObject,
+        mtm: MainThreadMarker,
+    ) -> Self {
         let editor = Self::build(
             Purpose::Edit(task.id, task.revision),
             strings::EDITOR_EDIT,
             None,
+            project_choice(projects, task.content.project, mtm),
             target,
             mtm,
         );
@@ -280,6 +305,7 @@ impl Editor {
             important: self.important.state() == NSControlStateValueOn,
             not_before: self.not_before.get().map(|due| due.day),
             waiting: &self.waiting.stringValue().to_string(),
+            project: self.project.get().flatten(),
             details: &self.details.string().to_string(),
         })?;
         Ok(match self.purpose {
@@ -293,6 +319,7 @@ impl Editor {
         purpose: Purpose,
         heading: &str,
         original: Option<&str>,
+        project: Choice<Option<ProjectId>>,
         target: &AnyObject,
         mtm: MainThreadMarker,
     ) -> Self {
@@ -315,7 +342,7 @@ impl Editor {
             mtm,
         );
         let important = checkbox(strings::FIELD_IMPORTANT_CHECK, target, mtm);
-        let (details_scroll, details) = text_area(mtm);
+        let (details_scroll, details) = text_area(strings::FIELD_DETAILS, mtm);
 
         let original = original.map(|text| {
             let label = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
@@ -327,7 +354,7 @@ impl Editor {
         if let Some(original) = &original {
             rows.push((strings::FIELD_ORIGINAL, original));
         }
-        rows.extend::<[(&str, &NSView); 8]>([
+        rows.extend::<[(&str, &NSView); 9]>([
             (strings::FIELD_TITLE, &title),
             (strings::FIELD_NEXT, &next),
             (strings::FIELD_MINUTES, &minutes),
@@ -335,6 +362,7 @@ impl Editor {
             (strings::FIELD_IMPORTANT, &important),
             (strings::FIELD_NOT_BEFORE, &not_before.row),
             (strings::FIELD_WAITING, &waiting),
+            (strings::FIELD_PROJECT, &project.popup),
             (strings::FIELD_DETAILS, &details_scroll),
         ]);
         let grid = form_grid(&rows, mtm);
@@ -354,13 +382,17 @@ impl Editor {
             important,
             not_before,
             waiting,
+            project,
             details,
         }
     }
 }
 
 /// Plain text editor. Tab moves to the next field, as in the rest of the form.
-pub fn text_area(mtm: MainThreadMarker) -> (Retained<NSScrollView>, Retained<NSTextView>) {
+pub fn text_area(
+    name: &str,
+    mtm: MainThreadMarker,
+) -> (Retained<NSScrollView>, Retained<NSTextView>) {
     let scroll = NSTextView::scrollableTextView(mtm);
     let text = scroll
         .documentView()
@@ -375,7 +407,7 @@ pub fn text_area(mtm: MainThreadMarker) -> (Retained<NSScrollView>, Retained<NST
     text.setAllowsUndo(true);
     text.setFieldEditor(false);
     text.setFont(Some(&NSFont::systemFontOfSize(NSFont::systemFontSize())));
-    text.setAccessibilityLabel(Some(&NSString::from_str(strings::FIELD_DETAILS)));
+    text.setAccessibilityLabel(Some(&NSString::from_str(name)));
     (scroll, text)
 }
 
@@ -392,6 +424,7 @@ mod tests {
             important: false,
             not_before: None,
             waiting: "",
+            project: None,
             details: "",
         }
     }

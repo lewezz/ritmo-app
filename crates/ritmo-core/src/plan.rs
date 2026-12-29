@@ -9,7 +9,8 @@ use chrono::{Duration, NaiveDate};
 use chrono_tz::Tz;
 
 use crate::{
-    CalendarEvent, DomainError, Revision, Task, TaskId, TaskState, TimeSpan, Timestamp, WorkHours,
+    CalendarEvent, DomainError, ProjectId, Revision, Task, TaskId, TaskState, TimeSpan, Timestamp,
+    WorkHours,
 };
 
 /// Used, and labelled as provisional, when a task has no estimate.
@@ -214,6 +215,8 @@ pub struct PlanningInput<'a> {
     pub hours: Option<WorkHours>,
     pub tasks: &'a [Task],
     pub events: &'a [CalendarEvent],
+    /// Projects whose tasks are not to be suggested.
+    pub on_hold: &'a [ProjectId],
     /// Already chosen, in order. Always kept, even over budget.
     pub kept: &'a [TaskId],
     /// Not to be suggested.
@@ -419,13 +422,17 @@ pub fn propose(input: &PlanningInput<'_>) -> PlanningProposal {
         }
     }
 
+    let is_on_hold = |task: &Task| {
+        let project = task.content.project;
+        project.is_some_and(|id| input.on_hold.contains(&id))
+    };
     let mut places = input.mode.max_priorities().saturating_sub(input.kept.len());
     let mut attention = Vec::new();
     let mut deferred = Vec::new();
     for (rank, task) in &open {
         let left_out = if input.kept.contains(&task.id) {
             None
-        } else if !is_available(task, today) {
+        } else if !is_available(task, today) || is_on_hold(task) {
             Some(LeftOut::NotAvailable)
         } else {
             let candidate = suggestion(*rank, task, &agenda);
@@ -525,6 +532,7 @@ mod tests {
                 hours: None,
                 tasks: &self.0,
                 events: &[],
+                on_hold: &[],
                 kept: &[],
                 excluded: &[],
                 suggest: true,
@@ -675,6 +683,25 @@ mod tests {
         let warned: Vec<_> = proposal.attention.iter().map(|w| w.task).collect();
         assert_eq!(warned, [waiting, postponed]);
         assert!(proposal.deferred.is_empty());
+    }
+
+    #[test]
+    fn projects_on_hold_are_not_suggested_but_their_deadlines_are_shown() {
+        let project = ProjectId::random();
+        let mut tasks = Tasks(vec![]);
+        let due = tasks.add("due", |t| {
+            t.due = Some(day(0).into());
+            t.project = Some(project);
+        });
+        tasks.add("quiet", |t| t.project = Some(project));
+        let other = tasks.add("other", |t| t.project = Some(ProjectId::random()));
+        let proposal = propose(&PlanningInput {
+            on_hold: &[project],
+            ..tasks.input(600)
+        });
+        assert_eq!(ids(&proposal), [other]);
+        assert_eq!(proposal.attention[0].task, due);
+        assert_eq!(proposal.attention.len(), 1);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use chrono_tz::Tz;
 
-use crate::{DomainError, EventId, Revision, TaskId, TimeSpan, Timestamp, Title};
+use crate::{EventId, Record, TaskId, TimeSpan, Title};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
@@ -22,61 +22,9 @@ pub struct EventDraft {
 }
 
 /// An appointment or a time block. Overlapping others is allowed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CalendarEvent {
-    pub id: EventId,
-    pub content: EventDraft,
-    /// Reversible, like in tasks: an event is never deleted.
-    pub archived: bool,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
-    pub revision: Revision,
-}
+pub type CalendarEvent = Record<EventId, EventDraft>;
 
 impl CalendarEvent {
-    pub fn create(id: EventId, content: EventDraft, now: Timestamp) -> Self {
-        Self {
-            id,
-            content,
-            archived: false,
-            created_at: now,
-            updated_at: now,
-            revision: 1,
-        }
-    }
-
-    pub fn edit(&self, content: EventDraft, now: Timestamp) -> Result<Self, DomainError> {
-        if self.archived {
-            return Err(DomainError::InvalidTransition);
-        }
-        Ok(Self {
-            content,
-            updated_at: now,
-            revision: self.revision + 1,
-            ..self.clone()
-        })
-    }
-
-    pub fn archive(&self, now: Timestamp) -> Result<Self, DomainError> {
-        self.set_archived(true, now)
-    }
-
-    pub fn unarchive(&self, now: Timestamp) -> Result<Self, DomainError> {
-        self.set_archived(false, now)
-    }
-
-    fn set_archived(&self, archived: bool, now: Timestamp) -> Result<Self, DomainError> {
-        if self.archived == archived {
-            return Err(DomainError::InvalidTransition);
-        }
-        Ok(Self {
-            archived,
-            updated_at: now,
-            revision: self.revision + 1,
-            ..self.clone()
-        })
-    }
-
     /// Task this time is reserved for.
     pub fn task(&self) -> Option<TaskId> {
         match self.content.kind {

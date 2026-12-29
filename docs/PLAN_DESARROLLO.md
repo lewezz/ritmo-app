@@ -193,7 +193,7 @@ Aceptación: reuniones reducen la capacidad disponible sin contarse dos veces; n
 
 ### M4 — organización completa 0.2
 
-- [ ] Notas, proyectos y vinculación de tareas; conversión de bandeja a nota. Un proyecto puede tener próxima acción, sin generar automáticamente tareas.
+- [x] Notas, proyectos y vinculación de tareas; conversión de bandeja a nota. Un proyecto puede tener próxima acción, sin generar automáticamente tareas.
 - [ ] Rutinas si-entonces, registro flexible por fecha local y recordatorios mediante UserNotifications desde un bundle válido. Pedir permiso solo al activar recordatorios; reprogramar/cancelar sin duplicados al editar. Verificar entrega con app cerrada en un Mac real; si permiso denegado, mostrar estado y alternativas. No detectar señales contextuales ficticiamente.
 - [ ] Modo concentración, temporizador opcional, pausa/recuperación y revisión semanal corta (pendientes, compromisos próximos, proyectos sin siguiente acción, ajuste de rutinas). No exigir la revisión para seguir usando la app.
 

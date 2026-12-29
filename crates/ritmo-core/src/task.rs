@@ -1,4 +1,4 @@
-use crate::{DomainError, Due, Estimate, LocalDay, Revision, TaskId, Timestamp, Title};
+use crate::{DomainError, Due, Estimate, LocalDay, ProjectId, Revision, TaskId, Timestamp, Title};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskState {
@@ -26,6 +26,7 @@ pub struct TaskDraft {
     pub not_before: Option<LocalDay>,
     /// What is missing to go on. While it is set, the task is waiting.
     pub waiting_for: Option<String>,
+    pub project: Option<ProjectId>,
 }
 
 impl TaskDraft {
@@ -39,6 +40,7 @@ impl TaskDraft {
             important: false,
             not_before: None,
             waiting_for: None,
+            project: None,
         }
     }
 

@@ -21,12 +21,15 @@ use objc2_app_kit::{
     NSTextFieldDelegate, NSTextView, NSView,
 };
 use objc2_foundation::{NSIndexSet, NSInteger, NSNotification, NSObject, NSString, NSUndoManager};
-use ritmo_app::{AppError, Command, Event, RepositoryError, Snapshot, SystemClock, Worker};
-use ritmo_core::{LocalDay, TimeSpan, Timestamp, local_instant};
+use ritmo_app::{
+    AppError, Command, Event, RecordId, RepositoryError, Snapshot, SystemClock, Worker,
+};
+use ritmo_core::{LocalDay, ProjectId, ProjectState, TimeSpan, Timestamp, local_instant};
 use ritmo_storage::SqliteRepository;
 
 use crate::editor::Editor;
 use crate::event_editor::EventEditor;
+use crate::forms::{NoteEditor, ProjectEditor};
 use crate::presenter::{self, Action, CardButton, RowId, Screen, Section, View};
 use crate::sheet::{Adjust, Sheet, Stuck};
 use crate::system::{self, SystemDates};
@@ -53,6 +56,8 @@ pub struct Ivars {
     filters: [Cell<usize>; Section::ALL.len()],
     /// First date shown in the agenda. `None` follows the current one.
     agenda_day: Cell<Option<NaiveDate>>,
+    /// Shown in the section of projects instead of the list.
+    project: Cell<Option<ProjectId>>,
     sheet: RefCell<Option<Rc<Sheet>>>,
     /// The open sheet sent its command and waits for the result.
     submitted: Cell<bool>,
@@ -192,6 +197,7 @@ define_class!(
                 let selected = usize::try_from(table.selectedRow()).ok();
                 if let Some(section) = selected.and_then(|row| Section::ALL.get(row)) {
                     self.ivars().section.set(*section);
+                    self.ivars().project.set(None);
                     self.render();
                 }
             } else {
@@ -270,7 +276,7 @@ define_class!(
         /// Double click: open the row, whatever that means in this screen.
         #[unsafe(method(openRow:))]
         fn open_row(&self, _sender: Option<&AnyObject>) {
-            for action in [Action::Convert, Action::Edit] {
+            for action in [Action::Convert, Action::Open, Action::Edit] {
                 if self.actions().contains(&action) {
                     return self.perform(action);
                 }
@@ -279,14 +285,38 @@ define_class!(
 
         #[unsafe(method(newTask:))]
         fn new_task(&self, _sender: Option<&AnyObject>) {
-            self.present(Sheet::Task(Editor::create(self, self.mtm())));
+            self.create_in(Section::Tasks);
+        }
+
+        #[unsafe(method(newNote:))]
+        fn new_note(&self, _sender: Option<&AnyObject>) {
+            self.create_in(Section::Notes);
+        }
+
+        #[unsafe(method(newProject:))]
+        fn new_project(&self, _sender: Option<&AnyObject>) {
+            self.create_in(Section::Projects);
+        }
+
+        /// The button of the section.
+        #[unsafe(method(newItem:))]
+        fn new_item(&self, _sender: Option<&AnyObject>) {
+            self.create_in(match self.ivars().section.get() {
+                // Inside a project, what is missing is usually a task.
+                Section::Projects if self.ivars().project.get().is_some() => Section::Tasks,
+                section => section,
+            });
+        }
+
+        #[unsafe(method(closeProject:))]
+        fn close_project(&self, _sender: Option<&AnyObject>) {
+            self.ivars().project.set(None);
+            self.render();
         }
 
         #[unsafe(method(newEvent:))]
         fn new_event(&self, _sender: Option<&AnyObject>) {
-            if let Some(span) = self.new_span(Duration::hours(1)) {
-                self.present(Sheet::Event(EventEditor::create(span, self, self.mtm())));
-            }
+            self.create_in(Section::Agenda);
         }
 
         /// Sent by buttons and menu items, whose tag is -1, 0 or 1.
@@ -393,6 +423,7 @@ impl Controller {
                     section: Cell::new(Section::Today),
                     filters: Default::default(),
                     agenda_day: Cell::new(None),
+                    project: Cell::new(None),
                     sheet: RefCell::new(None),
                     submitted: Cell::new(false),
                     capturing: RefCell::new(None),
@@ -750,7 +781,12 @@ impl Controller {
         let command = match (action, row) {
             (Action::Convert, RowId::Item(id)) => {
                 if let Some(item) = snapshot.inbox.iter().find(|item| item.id == id) {
-                    self.present(Sheet::Task(Editor::convert(item, self, self.mtm())));
+                    self.present(Sheet::Task(Editor::convert(
+                        item,
+                        &snapshot.projects,
+                        self,
+                        self.mtm(),
+                    )));
                 }
                 return;
             }
@@ -779,11 +815,36 @@ impl Controller {
                 }
                 return;
             }
-            (Action::Archive, RowId::Event(id)) => Command::ArchiveEvent(id),
-            (Action::Unarchive, RowId::Event(id)) => Command::UnarchiveEvent(id),
+            (Action::Edit, RowId::Note(id)) => {
+                if let Some(note) = snapshot.notes.iter().find(|note| note.id == id) {
+                    let projects = &snapshot.projects;
+                    let editor = NoteEditor::new(Some(note), None, projects, self, self.mtm());
+                    self.present(Sheet::Note(editor));
+                }
+                return;
+            }
+            (Action::Edit, RowId::Project(id)) => {
+                if let Some(project) = snapshot.projects.iter().find(|p| p.id == id) {
+                    let editor = ProjectEditor::new(Some(project), self, self.mtm());
+                    self.present(Sheet::Project(editor));
+                }
+                return;
+            }
+            (Action::Open, RowId::Project(id)) => {
+                self.ivars().project.set(Some(id));
+                return self.render();
+            }
+            (Action::Complete, RowId::Project(id)) => {
+                Command::SetProjectState(id, ProjectState::Completed)
+            }
+            (Action::Reopen, RowId::Project(id)) => {
+                Command::SetProjectState(id, ProjectState::Active)
+            }
+            (Action::ConvertNote, RowId::Item(id)) => Command::ConvertToNote(id),
             (Action::Edit, RowId::Task(id)) => {
                 if let Some(task) = snapshot.tasks.iter().find(|task| task.id == id) {
-                    self.present(Sheet::Task(Editor::edit(task, self, self.mtm())));
+                    let editor = Editor::edit(task, &snapshot.projects, self, self.mtm());
+                    self.present(Sheet::Task(editor));
                 }
                 return;
             }
@@ -804,11 +865,40 @@ impl Controller {
             (Action::Unarchive, RowId::Task(id)) => Command::UnarchiveTask(id),
             (Action::Archive, RowId::Item(id)) => Command::ArchiveItem(id),
             (Action::Unarchive, RowId::Item(id)) => Command::UnarchiveItem(id),
-            // No row offers these.
-            (Action::Convert | Action::ConvertEvent, RowId::Task(_))
-            | (_, RowId::Item(_) | RowId::Event(_)) => return,
+            (Action::Archive | Action::Unarchive, RowId::Event(id)) => {
+                archive_command(action, RecordId::Event(id))
+            }
+            (Action::Archive | Action::Unarchive, RowId::Note(id)) => {
+                archive_command(action, RecordId::Note(id))
+            }
+            (Action::Archive | Action::Unarchive, RowId::Project(id)) => {
+                archive_command(action, RecordId::Project(id))
+            }
+            // No row offers any other combination.
+            _ => return,
         };
         self.send_visibly(command);
+    }
+
+    /// Opens the form for what `section` is about.
+    fn create_in(&self, section: Section) {
+        let Some(snapshot) = self.snapshot() else {
+            return;
+        };
+        let projects = &snapshot.projects;
+        let project = self.ivars().project.get();
+        let mtm = self.mtm();
+        self.present(match section {
+            Section::Agenda => match self.new_span(Duration::hours(1)) {
+                Some(span) => Sheet::Event(EventEditor::create(span, self, mtm)),
+                None => return,
+            },
+            Section::Notes => Sheet::Note(NoteEditor::new(None, project, projects, self, mtm)),
+            Section::Projects => Sheet::Project(ProjectEditor::new(None, self, mtm)),
+            Section::Today | Section::Inbox | Section::Tasks => {
+                Sheet::Task(Editor::create(project, projects, self, mtm))
+            }
+        });
     }
 
     fn present(&self, sheet: Sheet) {
@@ -907,16 +997,20 @@ impl Controller {
                 section,
                 filter,
                 day: self.ivars().agenda_day.get(),
+                project: self.ivars().project.get(),
             };
             Rc::new(presenter::screen(&snapshot, view, &SystemDates::new()))
         });
         self.ivars().screen.replace(screen.clone());
 
-        let title = NSString::from_str(section.title());
+        let heading = screen.as_ref().and_then(|s| s.heading.as_deref());
+        let title = NSString::from_str(heading.unwrap_or(section.title()));
         ui.heading.setStringValue(&title);
         ui.list.setAccessibilityLabel(Some(&title));
         let filters = section.filters();
-        ui.filter.setHidden(filters.is_empty());
+        let inside = self.ivars().project.get().is_some();
+        ui.back.setHidden(!inside);
+        ui.filter.setHidden(filters.is_empty() || inside);
         ui.filter.setSegmentCount(filters.len() as NSInteger);
         for (index, text) in filters.iter().enumerate() {
             ui.filter
@@ -949,6 +1043,7 @@ impl Controller {
             selected
                 .and(rows.len().checked_sub(1))
                 .map(|last| row.min(last))
+                .filter(|row| rows[*row].id.is_some())
         };
         match position.or_else(fallback) {
             Some(row) => {
@@ -966,10 +1061,14 @@ impl Controller {
 
         let ready = screen.is_some();
         ui.capture_button.setEnabled(ready);
-        ui.new_task.setEnabled(ready);
-        ui.new_task.setHidden(section == Section::Agenda);
-        ui.new_event.setEnabled(ready);
-        ui.new_event.setHidden(section != Section::Agenda);
+        ui.create.setEnabled(ready);
+        let create = match section {
+            Section::Agenda => strings::NEW_EVENT,
+            Section::Notes => strings::NEW_NOTE,
+            Section::Projects if !inside => strings::NEW_PROJECT,
+            _ => strings::NEW_TASK,
+        };
+        ui.create.setTitle(&NSString::from_str(create));
         for button in &ui.agenda {
             button.setHidden(!self.agenda_moves());
             button.setEnabled(ready);
@@ -1048,6 +1147,14 @@ impl Controller {
         alert.addButtonWithTitle(&NSString::from_str(first));
         alert.addButtonWithTitle(&NSString::from_str(second));
         alert.runModal()
+    }
+}
+
+fn archive_command(action: Action, id: RecordId) -> Command {
+    if action == Action::Unarchive {
+        Command::UnarchiveRecord(id)
+    } else {
+        Command::ArchiveRecord(id)
     }
 }
 

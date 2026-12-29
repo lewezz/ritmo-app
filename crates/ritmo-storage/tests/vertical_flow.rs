@@ -138,7 +138,7 @@ fn the_whole_history_can_be_undone_in_order() {
         assert_eq!(app.undo().unwrap(), expected);
     }
     assert_eq!(app.snapshot().unwrap().tasks[0].content.title.as_str(), "b");
-    assert_eq!(app.undo().unwrap(), EditTask);
+    assert_eq!(app.undo().unwrap(), Edit);
     assert_eq!(app.snapshot().unwrap().tasks[0].content.title.as_str(), "a");
     assert_eq!(app.undo().unwrap(), Convert);
     assert_eq!(app.undo().unwrap(), Capture);

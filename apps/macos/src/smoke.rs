@@ -525,6 +525,48 @@ fn write_steps(output: PathBuf) -> Vec<Step> {
             row_titles(c).len() == 4
         }),
         shoot(&output, "13-agenda-week"),
+        step("⌘5 and a new project", |c| {
+            shortcut(c, "5");
+            let Some(ui) = c.ui() else { return false };
+            // SAFETY: a nil sender is valid for performClick.
+            unsafe { ui.create.performClick(None) };
+            c.sheet().is_some()
+        }),
+        step("save the project", |c| {
+            let Some(sheet) = c.sheet() else { return false };
+            let Sheet::Project(p) = &*sheet else {
+                return false;
+            };
+            p.title.setStringValue(&NSString::from_str("Move house"));
+            // SAFETY: a nil sender is valid for performClick.
+            unsafe { p.frame.save.performClick(None) };
+            true
+        }),
+        step("⌘O opens it", |c| {
+            row_titles(c) == ["Move house"]
+                && select_first(c)
+                && shortcut(c, "o")
+                && c.ui()
+                    .is_some_and(|ui| ui.heading.stringValue().to_string() == "Move house")
+        }),
+        step("⌃⌘N writes a note in the project", |c| {
+            shortcut_with(c, "n", NSEventModifierFlags::Control) && c.sheet().is_some()
+        }),
+        step("save the note", |c| {
+            let Some(sheet) = c.sheet() else { return false };
+            let Sheet::Note(n) = &*sheet else {
+                return false;
+            };
+            n.body
+                .setString(&NSString::from_str("40 boxes, 30 × 30 cm"));
+            // SAFETY: a nil sender is valid for performClick.
+            unsafe { n.frame.save.performClick(None) };
+            true
+        }),
+        step("the note is in the project", |c| {
+            c.sheet().is_none() && row_titles(c) == [strings::PROJECT_NOTES, "40 boxes, 30 × 30 cm"]
+        }),
+        shoot(&output, "13-project"),
         // Undoing asks for the key window, and someone may be using the Mac.
         step("the window has the keyboard", |c| {
             let Some(ui) = c.ui() else { return false };
@@ -577,6 +619,11 @@ fn read_steps(output: PathBuf) -> Vec<Step> {
                 let titles: Vec<_> = s.events.iter().map(|e| e.content.title.as_str()).collect();
                 titles == ["Dentist", "Call Íñigo", "Pay the bill"]
                     && s.inbox[1].state == InboxState::ConvertedToEvent(s.events[1].id)
+            })
+        }),
+        step("the note and its project survived the kill", |c| {
+            c.snapshot().is_some_and(|s| {
+                s.notes.len() == 1 && s.notes[0].content.project == Some(s.projects[0].id)
             })
         }),
         appearance(true),

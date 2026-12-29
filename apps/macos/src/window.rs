@@ -41,8 +41,10 @@ pub struct MainWindow {
     pub filter: Retained<NSSegmentedControl>,
     /// Previous, today and next dates of the agenda.
     pub agenda: [Retained<NSButton>; 3],
-    pub new_task: Retained<NSButton>,
-    pub new_event: Retained<NSButton>,
+    /// Leaves the project that is open.
+    pub back: Retained<NSButton>,
+    /// Creates whatever the section is about.
+    pub create: Retained<NSButton>,
     pub list: Retained<NSTableView>,
     pub empty: Retained<NSTextField>,
     pub actions: Vec<Retained<NSButton>>,
@@ -161,8 +163,8 @@ impl MainWindow {
             )
         };
         filter.setAccessibilityLabel(Some(&NSString::from_str(strings::FILTER_LABEL)));
-        let new_task = button(strings::NEW_TASK, sel!(newTask:));
-        let new_event = button(strings::NEW_EVENT, sel!(newEvent:));
+        let create = button(strings::NEW_TASK, sel!(newItem:));
+        let back = button(strings::ALL_PROJECTS, sel!(closeProject:));
         let agenda = [
             ("‹", strings::PREVIOUS, -1),
             (strings::TODAY, strings::GO_TODAY, 0),
@@ -179,15 +181,7 @@ impl MainWindow {
         let [previous, now, next] = &agenda;
         let filter_row = stack(
             HORIZONTAL,
-            &[
-                &filter,
-                previous,
-                now,
-                next,
-                &spacer(mtm),
-                &new_task,
-                &new_event,
-            ],
+            &[&back, &filter, previous, now, next, &spacer(mtm), &create],
             mtm,
         );
 
@@ -351,8 +345,8 @@ impl MainWindow {
             card,
             filter,
             agenda,
-            new_task,
-            new_event,
+            back,
+            create,
             list,
             empty,
             actions,

@@ -18,6 +18,12 @@ macro_rules! id_type {
             }
         }
 
+        impl From<Uuid> for $name {
+            fn from(uuid: Uuid) -> Self {
+                Self(uuid)
+            }
+        }
+
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 self.0.fmt(f)
@@ -37,4 +43,12 @@ id_type!(
 id_type!(
     /// Stable identifier of a calendar event.
     EventId
+);
+id_type!(
+    /// Stable identifier of a note.
+    NoteId
+);
+id_type!(
+    /// Stable identifier of a project.
+    ProjectId
 );

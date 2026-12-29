@@ -9,6 +9,6 @@ mod worker;
 
 pub use clock::{Clock, SystemClock};
 pub use error::{AppError, RepositoryError};
-pub use repository::{PlanChange, Repository};
+pub use repository::{AnyRecord, PlanChange, Records, Repository};
 pub use service::{Ritmo, Snapshot, Today, UndoKind};
-pub use worker::{Command, Event, Worker, WorkerStopped};
+pub use worker::{Command, Event, RecordId, Worker, WorkerStopped};

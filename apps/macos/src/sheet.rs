@@ -16,6 +16,7 @@ use ritmo_core::{Capacity, LocalDay, PlanMode, Task, TaskDraft, WorkHours};
 
 use crate::editor::{Editor, time_picker};
 use crate::event_editor::EventEditor;
+use crate::forms::{NoteEditor, ProjectEditor};
 use crate::window::{activate, fill, label, spacer, stack};
 use crate::{strings, system};
 
@@ -25,6 +26,8 @@ const WIDTH: f64 = 520.0;
 pub enum Sheet {
     Task(Editor),
     Event(EventEditor),
+    Note(NoteEditor),
+    Project(ProjectEditor),
     Adjust(Adjust),
     Stuck(Stuck),
 }
@@ -34,6 +37,8 @@ impl Sheet {
         match self {
             Sheet::Task(sheet) => &sheet.frame,
             Sheet::Event(sheet) => &sheet.frame,
+            Sheet::Note(sheet) => &sheet.frame,
+            Sheet::Project(sheet) => &sheet.frame,
             Sheet::Adjust(sheet) => &sheet.frame,
             Sheet::Stuck(sheet) => &sheet.frame,
         }
@@ -44,6 +49,8 @@ impl Sheet {
         match self {
             Sheet::Task(sheet) => sheet.command(),
             Sheet::Event(sheet) => sheet.command(),
+            Sheet::Note(sheet) => sheet.command(),
+            Sheet::Project(sheet) => sheet.command(),
             Sheet::Adjust(sheet) => sheet.command(),
             Sheet::Stuck(sheet) => sheet.command(),
         }
@@ -54,6 +61,7 @@ impl Sheet {
         match self {
             Sheet::Task(sheet) => sheet.refresh(),
             Sheet::Event(sheet) => sheet.refresh(),
+            Sheet::Note(_) | Sheet::Project(_) => {}
             Sheet::Adjust(sheet) => sheet.refresh(),
             Sheet::Stuck(sheet) => sheet.refresh(),
         }
@@ -190,7 +198,7 @@ pub fn form_grid(rows: &[(&str, &NSView)], mtm: MainThreadMarker) -> Retained<NS
     grid
 }
 
-fn text_of(field: &NSTextField) -> String {
+pub fn text_of(field: &NSTextField) -> String {
     field.stringValue().to_string()
 }
 

@@ -27,6 +27,8 @@ Right-click any row to see everything you can do with it. ⌘Z undoes the last a
 
 - **Projects** group tasks and notes, and show the next step.
 - **Routines** are "when X, I do Y". They can remind you.
+- **Appointments** can repeat every day, week or two weeks. If one date is cancelled, select it
+  in the agenda and choose *Skip*.
 - **Review** is an optional look at the week.
 - **Search** (⌘F) finds everything, also what is archived.
 

@@ -59,7 +59,7 @@ Settings. There are no reminders with `--data-dir` nor with `cargo run`.
 | ⌘T / ⇧⌘T / ⌃⇧⌘T | Make task / appointment / note | ⌥⌘N / ⌃⌘N | New appointment / note |
 | ⌘E / ⌘O | Edit / show project | ⌘B | Reserve time for a task |
 | ⌥⌘← / ⌥⌘→ | Previous / next dates | ⌥⌘T | Agenda: go to today |
-| ⌘D / ⌃⌘S / ⌘R | Done / skip routine / reopen | ⌃⌘P / ⌥⌘P | Postpone to tomorrow / until a date |
+| ⌘D / ⌃⌘S / ⌘R | Done / skip routine or date / reopen | ⌃⌘P / ⌥⌘P | Postpone to tomorrow / until a date |
 | ⌃⌘T / ⌃⌘D | Add to / remove from Today | ⌥⌘↑ | Move priority up |
 | ⌘L / ⌥⌘L | Start / start with a timer | | |
 | ⌘F | Search everything | | |

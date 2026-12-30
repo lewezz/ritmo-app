@@ -1019,6 +1019,15 @@ impl Controller {
         if self.sheet().is_some() {
             return;
         }
+        // What is done to one of the times is done to the appointment, but skipping.
+        let row = match (action, row) {
+            (Action::Skip, RowId::EventOn(id, date)) => {
+                self.send_visibly(Command::SkipEventDate(id, date));
+                return;
+            }
+            (_, RowId::EventOn(id, _)) => RowId::Event(id),
+            (_, row) => row,
+        };
         let today = &snapshot.today;
         let tomorrow = LocalDay {
             // Only fails at the end of the calendar, 260 millennia from now.

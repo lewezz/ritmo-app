@@ -8,19 +8,20 @@ use chrono_tz::Tz;
 
 use crate::{
     CalendarEvent, EventId, FocusId, FocusSession, Routine, RoutineId, RoutineRecord, Task, TaskId,
-    TaskState, Timestamp, local_instant,
+    TaskState, TimeSpan, Timestamp, local_instant,
 };
 
 /// More would not be useful, and systems limit how many can be pending.
 const MAX_REMINDERS: usize = 60;
-/// How long the weekday of a routine already marked today is scheduled ahead
-/// one by one, before the weekly reminder is needed again.
+/// How far ahead what cannot be a weekly reminder is scheduled one by one:
+/// routines already marked today and appointments that repeat.
 const WEEKS_AHEAD: i64 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReminderSubject {
     Task(TaskId),
-    Event(EventId),
+    /// The time that starts at that instant.
+    Event(EventId, Timestamp),
     Routine(RoutineId),
     /// The planned time of the session ends.
     Focus(FocusId),
@@ -75,10 +76,23 @@ pub fn reminders(input: &ReminderInput<'_>) -> Vec<Reminder> {
         );
     }
     for event in input.events.iter().filter(|event| !event.archived) {
-        if let Some(minutes) = event.content.remind_minutes {
-            let at = event.content.span.start() - Duration::minutes(minutes.into());
-            let subject = ReminderSubject::Event(event.id);
-            once(format!("event:{}", event.id), subject, at);
+        let Some(minutes) = event.content.remind_minutes else {
+            continue;
+        };
+        let before = Duration::minutes(minutes.into());
+        let mut add = |key, start| {
+            let subject = ReminderSubject::Event(event.id, start);
+            once(key, subject, start - before);
+        };
+        if event.content.repeat.is_none() {
+            add(format!("event:{}", event.id), event.content.span.start());
+            continue;
+        }
+        let end = now + Duration::weeks(WEEKS_AHEAD) + before;
+        let times = TimeSpan::new(now, end).map(|range| event.times_in(range));
+        for time in times.unwrap_or_default() {
+            let key = format!("event:{}:{}", event.id, time.date());
+            add(key, time.content.span.start());
         }
     }
     let today = now.with_timezone(&input.timezone).date_naive();
@@ -170,6 +184,7 @@ mod tests {
             kind: EventKind::Fixed,
             details: String::new(),
             remind_minutes: minutes,
+            repeat: None,
         };
         CalendarEvent::create(EventId::random(), draft, now())
     }
@@ -216,6 +231,23 @@ mod tests {
         let again = list(&[edited], &[], &[], &[]);
         assert_eq!(again[0].key, found[0].key);
         assert_ne!(again[0].time, found[0].time);
+    }
+
+    #[test]
+    fn an_appointment_that_repeats_is_reminded_each_time() {
+        let mut class = event(Some(15));
+        let today = class.date();
+        class.content.repeat = Some(crate::Repeat {
+            every: crate::Every::Week,
+            until: None,
+            skipped: vec![today + Duration::weeks(1)],
+        });
+        let found = list(&[], std::slice::from_ref(&class), &[], &[]);
+        let first = now() + Duration::minutes(105);
+        let times: Vec<_> = found.iter().map(|reminder| reminder.time).collect();
+        let at = |weeks| ReminderTime::At(first + Duration::weeks(weeks));
+        assert_eq!(times, [at(0), at(2), at(3)]);
+        assert_ne!(found[0].key, found[1].key);
     }
 
     #[test]

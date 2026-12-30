@@ -15,6 +15,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0004_notes_and_projects.sql"),
     include_str!("../migrations/0005_routines_and_reminders.sql"),
     include_str!("../migrations/0006_focus_sessions.sql"),
+    include_str!("../migrations/0007_repeating_events.sql"),
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), RepositoryError> {
@@ -146,6 +147,24 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, ("dentist".into(), "e".into(), None));
+    }
+
+    #[test]
+    fn time_reserved_before_appointments_could_repeat_is_kept() {
+        let mut db = Connection::open_in_memory().unwrap();
+        apply(&mut db, &MIGRATIONS[..6]).unwrap();
+        db.execute_batch(
+            "INSERT INTO calendar_events
+                 (id, title, starts_at, ends_at, timezone, kind, details, archived,
+                  created_at, updated_at, revision)
+             VALUES ('a', 'Dentist', 1, 2, 'UTC', 'fixed', '', 0, 1, 1, 1),
+                    ('b', 'Work', 1, 2, 'UTC', 'planned', '', 0, 1, 1, 1)",
+        )
+        .unwrap();
+        migrate(&mut db).unwrap();
+        let count = "SELECT count(*) FROM calendar_events WHERE repeat_days IS NULL";
+        let kept: i64 = db.query_row(count, [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 2);
     }
 
     #[test]

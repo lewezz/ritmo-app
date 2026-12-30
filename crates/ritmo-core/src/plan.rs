@@ -309,7 +309,8 @@ impl Agenda {
             .events
             .iter()
             // The time reserved for a finished task is free again.
-            .filter(|event| !event.archived && event.task().is_none_or(open))
+            .filter(|event| event.task().is_none_or(open))
+            .flat_map(|event| event.times_in(day))
             .filter_map(|event| {
                 let span = event.content.span.clipped_to(&day)?.after(input.now)?;
                 Some((span, event.task()))
@@ -818,6 +819,7 @@ mod tests {
             kind,
             details: String::new(),
             remind_minutes: None,
+            repeat: None,
         };
         CalendarEvent::create(EventId::random(), draft, now())
     }
@@ -866,6 +868,25 @@ mod tests {
         });
         assert_eq!((loose.budget, loose.booked_minutes), (480, 150));
         assert!(loose.suggestions.iter().all(|s| s.slot.is_none()));
+    }
+
+    #[test]
+    fn a_repeating_appointment_takes_time_on_each_of_its_dates() {
+        let (tasks, _) = example();
+        let weeks = Duration::weeks(3);
+        let mut class = event(at(11, 0) - weeks, at(12, 0) - weeks, EventKind::Fixed);
+        class.content.repeat = Some(crate::Repeat {
+            every: crate::Every::Week,
+            until: None,
+            skipped: vec![],
+        });
+        let proposal = propose(&PlanningInput {
+            hours: hours(9, 14),
+            events: std::slice::from_ref(&class),
+            ..tasks.input(600)
+        });
+        assert_eq!(proposal.booked_minutes, 60);
+        assert_eq!(proposal.open_minutes, Some(180));
     }
 
     #[test]

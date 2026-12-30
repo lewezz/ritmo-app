@@ -1,10 +1,12 @@
 //! Storage shared by every kind of [`Record`]: each one only says its table
 //! and its own columns.
 
+use chrono::NaiveDate;
 use ritmo_app::{AnyRecord, Records};
 use ritmo_core::{
-    CapturedText, EventDraft, EventId, EventKind, NoteDraft, NoteId, ProjectDraft, ProjectId,
-    ProjectState, Record, Revision, RoutineDraft, RoutineId, TaskId, TimeSpan, Title, Weekdays,
+    CapturedText, EventDraft, EventId, EventKind, Every, NoteDraft, NoteId, ProjectDraft,
+    ProjectId, ProjectState, Record, Repeat, Revision, RoutineDraft, RoutineId, TaskId, TimeSpan,
+    Title, Weekdays,
 };
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter};
@@ -54,6 +56,9 @@ impl Content for EventDraft {
         "task_id",
         "details",
         "remind_minutes",
+        "repeat_days",
+        "repeat_until",
+        "skipped_dates",
     ];
     const ORDER: &'static str = "starts_at, ends_at, id";
 
@@ -62,6 +67,9 @@ impl Content for EventDraft {
             EventKind::Fixed => ("fixed", None),
             EventKind::Planned(task) => ("planned", task),
         };
+        let repeat = self.repeat.as_ref();
+        let skipped = repeat.map_or(&[][..], |r| &r.skipped);
+        let skipped: Vec<String> = skipped.iter().map(NaiveDate::to_string).collect();
         vec![
             text(Some(self.title.as_str())),
             Value::Integer(self.span.start().timestamp_micros()),
@@ -72,6 +80,9 @@ impl Content for EventDraft {
             text(Some(&self.details)),
             self.remind_minutes
                 .map_or(Value::Null, |minutes| Value::Integer(minutes.into())),
+            repeat.map_or(Value::Null, |r| Value::Integer(r.every.days().into())),
+            text(repeat.and_then(|r| r.until)),
+            text((!skipped.is_empty()).then(|| skipped.join(","))),
         ]
     }
 
@@ -91,8 +102,25 @@ impl Content for EventDraft {
             },
             details: get(row, "details")?,
             remind_minutes: get(row, "remind_minutes")?,
+            repeat: read_repeat(id, row)?,
         })
     }
+}
+
+fn read_repeat(id: &str, row: &Row<'_>) -> Result<Option<Repeat>> {
+    let Some(days) = get::<Option<u16>>(row, "repeat_days")? else {
+        return Ok(None);
+    };
+    let every = Every::ALL.into_iter().find(|every| every.days() == days);
+    let date = |text: &str| text.parse::<NaiveDate>().map_err(|e| corrupt(id, e));
+    let until: Option<String> = get(row, "repeat_until")?;
+    let skipped: Option<String> = get(row, "skipped_dates")?;
+    let skipped = skipped.iter().flat_map(|dates| dates.split(','));
+    Ok(Some(Repeat {
+        every: every.ok_or_else(|| corrupt(id, format!("repeat every {days}")))?,
+        until: until.as_deref().map(date).transpose()?,
+        skipped: skipped.map(date).collect::<Result<_>>()?,
+    }))
 }
 
 impl Content for NoteDraft {

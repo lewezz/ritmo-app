@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use chrono::{NaiveTime, Utc};
 use ritmo_app::{AppError, Clock, RepositoryError, Ritmo, Snapshot, UndoKind};
 use ritmo_core::{
-    Capacity, CapturedText, Estimate, EventDraft, EventKind, LocalDay, NoteDraft, PlanMode,
-    ProjectDraft, ProjectState, RoutineDraft, RoutineMark, TaskDraft, TimeSpan, Timestamp, Title,
-    Weekdays,
+    Capacity, CapturedText, Estimate, EventDraft, EventKind, Every, LocalDay, NoteDraft, PlanMode,
+    ProjectDraft, ProjectState, Repeat, RoutineDraft, RoutineMark, TaskDraft, TimeSpan, Timestamp,
+    Title, Weekdays,
 };
 use ritmo_storage::SqliteRepository;
 use rusqlite::Connection;
@@ -85,6 +85,14 @@ fn fill(app: &mut App) {
         kind: EventKind::Fixed,
         details: String::new(),
         remind_minutes: Some(10),
+        repeat: Some(Repeat {
+            every: Every::TwoWeeks,
+            until: Some(today + chrono::Duration::days(90)),
+            skipped: vec![
+                today + chrono::Duration::days(14),
+                today + chrono::Duration::days(28),
+            ],
+        }),
     })
     .unwrap();
     let routine = RoutineDraft {

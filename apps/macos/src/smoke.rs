@@ -984,6 +984,47 @@ fn read_steps(output: PathBuf) -> Vec<Step> {
         shoot(&output, "20-small-today"),
         step("⌘8 in it", |c| shortcut(c, "8")),
         shoot(&output, "20-small-review"),
+        step("⌘E edits an appointment", |c| {
+            shortcut(c, "4");
+            choose_filter(c, 0);
+            select_first(c) && shortcut(c, "e") && c.sheet().is_some()
+        }),
+        step("make it repeat every week", |c| {
+            let Some(sheet) = c.sheet() else { return false };
+            let Sheet::Event(e) = &*sheet else {
+                return false;
+            };
+            e.set_repeat(ritmo_core::Every::Week);
+            true
+        }),
+        shoot(&output, "21-repeat-dark"),
+        step("save it", save_sheet),
+        step("it is there next week", |c| {
+            if c.sheet().is_some() || c.snapshot().is_none() {
+                return false;
+            }
+            let repeats = |s: &ritmo_app::Snapshot| s.events[0].content.repeat.is_some();
+            c.snapshot().is_some_and(|s| repeats(&s)) && {
+                choose_filter(c, 1);
+                shortcut_with(c, "\u{f703}", NSEventModifierFlags::Option);
+                row_titles(c).iter().any(|title| title == "Dentist")
+            }
+        }),
+        shoot(&output, "21-next-week"),
+        step("⌃⌘S skips that date", |c| {
+            let rows = c.screen().map(|s| s.rows.clone()).unwrap_or_default();
+            let row = rows.iter().position(|row| row.title == "Dentist");
+            let (Some(ui), Some(row)) = (c.ui(), row) else {
+                return false;
+            };
+            let index = NSIndexSet::indexSetWithIndex(row);
+            ui.list.selectRowIndexes_byExtendingSelection(&index, false);
+            shortcut_with(c, "s", NSEventModifierFlags::Control)
+        }),
+        step("only that date is gone", |c| {
+            let gone = !row_titles(c).iter().any(|title| title == "Dentist");
+            gone && c.snapshot().is_some_and(|s| !s.events[0].archived)
+        }),
     ]
 }
 

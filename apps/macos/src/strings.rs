@@ -2,7 +2,7 @@
 //! come later, so no text is written anywhere else.
 
 use ritmo_app::{AppError, RepositoryError, UndoKind};
-use ritmo_core::DomainError;
+use ritmo_core::{DomainError, Every};
 
 pub const APP_NAME: &str = "Ritmo";
 
@@ -211,6 +211,12 @@ pub const ROUTINE_NOTE: &str =
     "Ritmo cannot tell when this happens. It can only remind you at a time.";
 pub const FIELD_REMINDER: &str = "Reminder:";
 pub const FIELD_REMINDER_CHECK: &str = "Remind me on";
+pub const FIELD_REPEAT: &str = "Repeat:";
+pub const FIELD_REPEAT_END: &str = "Last date:";
+pub const FIELD_REPEAT_END_CHECK: &str = "Until";
+pub const NO_REPEAT: &str = "Never";
+pub const REPEAT_NOTE: &str = "Changes apply to every date, also past ones. To cancel just one, select it in the agenda and choose Skip.";
+pub const REPEAT_END_FIRST: &str = "The last date cannot be before the first one.";
 pub const NO_REMINDER: &str = "None";
 pub const AT_START: &str = "At the start";
 pub const FIELD_ORIGINAL: &str = "Original text:";
@@ -429,6 +435,14 @@ pub fn reminder(moment: &str) -> String {
 
 pub fn starts_at(time: &str) -> String {
     format!("Starts at {time}")
+}
+
+pub fn every(every: Every) -> &'static str {
+    match every {
+        Every::Day => "every day",
+        Every::Week => "every week",
+        Every::TwoWeeks => "every 2 weeks",
+    }
 }
 
 pub fn before_start(minutes: u16) -> String {

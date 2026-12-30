@@ -21,15 +21,15 @@ by `rusqlite` and `uuid`), not tested.
 
 ## Verified
 
-`scripts/check.sh`, all green: format, 133 tests, clippy with `-D warnings`, release
+`scripts/check.sh`, all green: format, 141 tests, clippy with `-D warnings`, release
 bundle signed ad hoc and smoke test.
 
-- **Domain (51):** search without case nor accents, rules, next step of a project, projects on hold, weekdays, active time of a
+- **Domain (56):** appointments that repeat across clock changes, search without case nor accents, rules, next step of a project, projects on hold, weekdays, active time of a
   session, which reminders must be pending, ranking, capacity, work hours, overlapping
   appointments, midnight, clock changes (also at midnight), tasks that only fit in pieces, blocks that
   are not counted twice, and deadlines with a time.
-- **Presentation and forms (32).**
-- **Temporary SQLite (50):** one automatic backup a day, backup and restore round trip, nine kinds of invalid backup
+- **Presentation and forms (33).**
+- **Temporary SQLite (52):** one automatic backup a day, backup and restore round trip, nine kinds of invalid backup
   that change nothing, a damaged database, an export with every column, 1,000 records, migration from the first and third schemas, links between
   projects, tasks and notes, inbox to note and back, routines without backlog, sessions
   that are interrupted and never complete a task, reopening, atomicity with a simulated
@@ -57,7 +57,7 @@ bundle signed ad hoc and smoke test.
 - **Licenses** of the dependencies: MIT, Apache-2.0, Zlib and Unicode-3.0.
 - **Offline:** the whole smoke flow also passes with the network denied by `sandbox-exec`,
   and the release app opens no sockets.
-- **Upgrade:** the release app upgrades a hand-made database of M3 (schema 3) to schema 6
+- **Upgrade:** the release app upgrades a hand-made database of M3 (schema 3) to schema 6, and that one to schema 7,
   with identical records and no integrity errors.
 
 ## Not verified (needs a person)
@@ -86,7 +86,9 @@ inside the process and does not replace this:
   Item menu and in the menu of the row (right click).
 - One range of work hours per day, within the same date (no night shifts).
 - Without work hours, appointments are shown but not subtracted from the available time.
-- Events do not repeat. Routines can only be marked for today.
+- Appointments repeat every day, week or two weeks, not every month. Editing one changes
+  all its dates; a single one can only be skipped. Their reminders stop after four weeks
+  without opening the app. Routines can only be marked for today.
 - The reminder of a routine follows the clock; if the app is not opened for four weeks after
   marking one early, that weekday stops being reminded until it is opened.
 - Sleeping less than three minutes during a session counts as active time.

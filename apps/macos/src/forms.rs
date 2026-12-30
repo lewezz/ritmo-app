@@ -57,6 +57,15 @@ impl<T: Copy + PartialEq> Choice<T> {
     }
 }
 
+impl<T: PartialEq> Choice<T> {
+    /// Chooses one of the values offered.
+    pub fn choose(&self, value: T) {
+        if let Some(index) = self.values.iter().position(|other| *other == value) {
+            self.popup.selectItemAtIndex(index as isize);
+        }
+    }
+}
+
 impl Choice<Option<u16>> {
     /// Chooses `value`, adding it if it is not one of the usual ones.
     pub fn select(&mut self, value: Option<u16>, name: impl Fn(u16) -> String) {

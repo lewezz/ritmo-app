@@ -21,7 +21,7 @@ mod time;
 mod values;
 
 pub use error::DomainError;
-pub use event::{CalendarEvent, EventDraft, EventKind};
+pub use event::{CalendarEvent, EventDraft, EventKind, Every, Repeat};
 pub use focus::{FocusSession, FocusState};
 pub use ids::{EventId, FocusId, InboxItemId, NoteId, ProjectId, RoutineId, TaskId};
 pub use inbox::{InboxItem, InboxState};

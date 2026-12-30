@@ -455,6 +455,18 @@ impl<R: Repository, C: Clock> Ritmo<R, C> {
         })
     }
 
+    /// Takes one date out of an appointment that repeats.
+    pub fn skip_event_date(&mut self, id: EventId, date: NaiveDate) -> Result<(), AppError> {
+        let event: CalendarEvent = self.repository.get(id)?.ok_or(AppError::NotFound)?;
+        let mut draft = event.content;
+        let repeat = draft.repeat.as_mut();
+        let repeat = repeat.filter(|repeat| !repeat.skipped.contains(&date));
+        let repeat = repeat.ok_or(DomainError::InvalidTransition)?;
+        repeat.skipped.push(date);
+        repeat.skipped.sort();
+        self.edit(id, event.revision, draft)
+    }
+
     pub fn archive<I, D>(&mut self, id: I) -> Result<(), AppError>
     where
         R: Records<I, D>,

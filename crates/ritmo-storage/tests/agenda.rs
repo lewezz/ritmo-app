@@ -59,6 +59,7 @@ fn event(title: &str, from: Timestamp, to: Timestamp, kind: EventKind) -> EventD
         timezone: Madrid,
         kind,
         remind_minutes: None,
+        repeat: None,
         details: "Room ñ\nsecond line".into(),
     }
 }
@@ -260,4 +261,44 @@ fn a_whole_day() {
     assert_eq!((next.plan, next.hours), (None, Some(hours)));
     assert_eq!(next.proposal.open_minutes, Some(240));
     assert_eq!(next.proposal.booked_minutes, 0);
+}
+
+#[test]
+fn one_date_of_a_series_can_be_skipped_and_undone() {
+    let world = World::new();
+    let mut app = world.open();
+    let mut class = event("Class", at(9, 0), at(10, 0), EventKind::Fixed);
+    let once = app.create_event(class.clone()).unwrap();
+    let start = class.span.start();
+    let date = start.with_timezone(&class.timezone).date_naive();
+    assert!(app.skip_event_date(once, date).is_err());
+
+    class.repeat = Some(ritmo_core::Repeat {
+        every: ritmo_core::Every::Week,
+        until: None,
+        skipped: vec![],
+    });
+    let id = app.create_event(class.clone()).unwrap();
+    let next = date + Duration::weeks(1);
+    app.skip_event_date(id, next).unwrap();
+    // Twice is refused, and changes nothing.
+    assert!(app.skip_event_date(id, next).is_err());
+    drop(app);
+    let mut app = world.open();
+    let skipped = |app: &App| -> Vec<chrono::NaiveDate> {
+        let event = events(app)
+            .into_iter()
+            .find(|event| event.id == id)
+            .unwrap();
+        event.content.repeat.unwrap().skipped
+    };
+    assert_eq!(skipped(&app), [next]);
+    app.skip_event_date(id, date).unwrap();
+    assert_eq!(skipped(&app), [date, next]);
+    app.undo().unwrap();
+    assert_eq!(skipped(&app), [next]);
+
+    // Time reserved for a task does not repeat: the storage refuses it.
+    class.kind = EventKind::Planned(None);
+    assert!(app.create_event(class).is_err());
 }

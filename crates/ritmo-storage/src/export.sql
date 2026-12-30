@@ -34,7 +34,8 @@ SELECT json_pretty(json_object(
     'calendar_events', json((SELECT json_group_array(json_object(
         'id', id, 'title', title, 'starts_at', starts_at, 'ends_at', ends_at,
         'timezone', timezone, 'kind', kind, 'task_id', task_id, 'details', details,
-        'remind_minutes', remind_minutes,
+        'remind_minutes', remind_minutes, 'repeat_days', repeat_days,
+        'repeat_until', repeat_until, 'skipped_dates', skipped_dates,
         'archived', json(iif(archived, 'true', 'false')),
         'created_at', created_at, 'updated_at', updated_at, 'revision', revision
     ) ORDER BY starts_at, id) FROM calendar_events)),

@@ -120,6 +120,8 @@ pub enum RowId {
     Project(ProjectId),
     Routine(RoutineId),
     Event(EventId),
+    /// One of the times of an appointment that repeats.
+    EventOn(EventId, NaiveDate),
     Item(InboxItemId),
     Task(TaskId),
 }
@@ -259,6 +261,7 @@ const ATTENTION_ACTIONS: &[Action] = &[
     Action::PostponeUntil,
 ];
 const EVENT_ACTIONS: &[Action] = &[Action::Edit, Action::Archive];
+const REPEATED_ACTIONS: &[Action] = &[Action::Edit, Action::Skip, Action::Archive];
 const PROJECT_ACTIONS: &[Action] = &[
     Action::Open,
     Action::Complete,
@@ -398,6 +401,8 @@ fn search(snapshot: &Snapshot, text: &str, dates: &dyn DateText) -> Screen {
         } else {
             EVENT_ACTIONS
         },
+        // The appointment itself, not one of its times.
+        id: Some(RowId::Event(event.id)),
         ..dated_event_row(event, snapshot, dates)
     });
     let routines = in_order(snapshot.routines.iter()).map(|routine| Row {
@@ -521,7 +526,7 @@ fn review(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
     let events = TimeSpan::new(snapshot.now, week)
         .into_iter()
         .flat_map(|week| active_events(snapshot, week))
-        .map(|event| dated_event_row(event, snapshot, dates));
+        .map(|event| dated_event_row(&event, snapshot, dates));
     let stuck = snapshot.projects.iter().filter(|project| {
         project.is_active() && project.next_task(&snapshot.tasks, today.date).is_none()
     });
@@ -698,9 +703,9 @@ pub fn notices(snapshot: &Snapshot, dates: &dyn DateText) -> Vec<Notice> {
             let title = task.content.title.as_str();
             Some((title, step.map(strings::first_step).unwrap_or_default()))
         }
-        ReminderSubject::Event(id) => {
+        ReminderSubject::Event(id, start) => {
             let event = snapshot.events.iter().find(|event| event.id == id)?;
-            let start = dates.time(event.content.span.start());
+            let start = dates.time(start);
             Some((event.content.title.as_str(), strings::starts_at(&start)))
         }
         ReminderSubject::Focus(_) => {
@@ -886,6 +891,7 @@ fn agenda(snapshot: &Snapshot, view: View<'_>, dates: &dyn DateText) -> Screen {
         let archived = snapshot.events.iter().filter(|event| event.archived);
         // The one that would have happened last goes first.
         let rows = archived.rev().map(|event| Row {
+            id: Some(RowId::Event(event.id)),
             actions: &[Action::Unarchive],
             ..event_row(event, snapshot, dates)
         });
@@ -898,14 +904,16 @@ fn agenda(snapshot: &Snapshot, view: View<'_>, dates: &dyn DateText) -> Screen {
         };
     }
     let mut rows = Vec::new();
-    let mut listed: Vec<EventId> = Vec::new();
+    let mut listed: Vec<(EventId, Timestamp)> = Vec::new();
+    let key = |event: &CalendarEvent| (event.id, event.content.span.start());
     for day in first.iter_days().take(days as usize) {
         let span = TimeSpan::of_day(day, snapshot.today.timezone);
         // One that lasts several days is only listed the first of them.
         let events: Vec<_> = active_events(snapshot, span)
-            .filter(|event| !listed.contains(&event.id))
+            .into_iter()
+            .filter(|event| !listed.contains(&key(event)))
             .collect();
-        listed.extend(events.iter().map(|event| event.id));
+        listed.extend(events.iter().map(key));
         if days > 1 && !events.is_empty() {
             rows.push(Row::heading(dates.long_day(day)));
         }
@@ -927,9 +935,12 @@ fn agenda(snapshot: &Snapshot, view: View<'_>, dates: &dyn DateText) -> Screen {
     }
 }
 
-fn active_events(snapshot: &Snapshot, span: TimeSpan) -> impl Iterator<Item = &CalendarEvent> {
+/// In order, with every time of the ones that repeat.
+fn active_events(snapshot: &Snapshot, span: TimeSpan) -> Vec<CalendarEvent> {
     let events = snapshot.events.iter();
-    events.filter(move |event| !event.archived && event.content.span.overlaps(&span))
+    let mut found: Vec<_> = events.flat_map(|event| event.times_in(span)).collect();
+    found.sort_by_key(|event| (event.content.span, event.id));
+    found
 }
 
 fn event_row(event: &CalendarEvent, snapshot: &Snapshot, dates: &dyn DateText) -> Row {
@@ -940,19 +951,27 @@ fn event_row(event: &CalendarEvent, snapshot: &Snapshot, dates: &dyn DateText) -
     };
     let task = snapshot.tasks.iter().find(|t| Some(t.id) == event.task());
     let done = task.is_some_and(|task| matches!(task.state, TaskState::Completed { .. }));
-    let mut others = active_events(snapshot, span).filter(|other| other.id != event.id);
-    let overlap = others.next().filter(|_| !event.archived);
+    let mut others = active_events(snapshot, span).into_iter();
+    let overlap = others.find(|other| other.id != event.id && !event.archived);
+    let repeat = event.content.repeat.as_ref();
     Row {
-        id: Some(RowId::Event(event.id)),
+        id: Some(match repeat {
+            Some(_) => RowId::EventOn(event.id, event.date()),
+            None => RowId::Event(event.id),
+        }),
         title: event.content.title.as_str().to_owned(),
         subtitle: join([
             Some(time_range(span, snapshot, dates)),
             Some(kind.to_owned()),
+            repeat.map(|repeat| strings::every(repeat.every).to_owned()),
             done.then(|| strings::DONE.to_owned()),
             overlap.map(|other| strings::overlaps(other.content.title.as_str())),
             reminder_before(event, snapshot),
         ]),
-        actions: EVENT_ACTIONS,
+        actions: match repeat {
+            Some(_) => REPEATED_ACTIONS,
+            None => EVENT_ACTIONS,
+        },
     }
 }
 
@@ -1074,7 +1093,7 @@ fn today(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
     if events.peek().is_some() {
         rows.push(Row::heading(strings::TODAY_AGENDA));
     }
-    rows.extend(events.map(|event| event_row(event, snapshot, dates)));
+    rows.extend(events.map(|event| event_row(&event, snapshot, dates)));
     Screen {
         heading: None,
         caption: String::new(),
@@ -1088,7 +1107,9 @@ fn today(snapshot: &Snapshot, dates: &dyn DateText) -> Screen {
 fn slot_text(suggestion: &Suggestion, snapshot: &Snapshot, dates: &dyn DateText) -> Option<String> {
     let slot = suggestion.slot?;
     let range = time_range(slot, snapshot, dates);
-    let reserved = active_events(snapshot, slot).any(|e| e.task() == Some(suggestion.task));
+    let reserved = active_events(snapshot, slot)
+        .iter()
+        .any(|e| e.task() == Some(suggestion.task));
     Some(if reserved {
         strings::reserved(&range)
     } else {
@@ -1577,6 +1598,7 @@ mod tests {
             kind,
             details: String::new(),
             remind_minutes: None,
+            repeat: None,
         };
         CalendarEvent::create(EventId::random(), draft, now())
     }
@@ -1790,6 +1812,45 @@ mod tests {
         assert_eq!(titles(&find("inigo keys")), [strings::TASKS, "Call"]);
         assert_eq!(find("nothing").empty, strings::NOTHING_FOUND);
         assert_eq!(find(" ").empty, strings::EMPTY_SEARCH);
+    }
+
+    #[test]
+    fn an_appointment_that_repeats_is_listed_each_time() {
+        let mut class = event("Class", 12.0, 13.0, EventKind::Fixed);
+        let first = class.date();
+        class.content.repeat = Some(ritmo_core::Repeat {
+            every: ritmo_core::Every::Day,
+            until: Some(first + Duration::days(3)),
+            skipped: vec![first + Duration::days(1)],
+        });
+        let id = class.id;
+        let mut snapshot = snapshot(vec![], vec![]);
+        snapshot.events = vec![class];
+        let show = |section, query| {
+            let view = View {
+                section,
+                filter: usize::from(section == Section::Agenda),
+                day: None,
+                project: None,
+                notice: None,
+                query,
+            };
+            screen(&snapshot, view, &Iso)
+        };
+        let week = show(Section::Agenda, "");
+        let rows: Vec<_> = week.rows.iter().filter_map(|row| row.id).collect();
+        let on = |days| RowId::EventOn(id, first + Duration::days(days));
+        assert_eq!(rows, [on(0), on(2), on(3)]);
+        assert_eq!(week.rows[1].actions, REPEATED_ACTIONS);
+        assert!(
+            week.rows[1]
+                .subtitle
+                .contains(strings::every(ritmo_core::Every::Day))
+        );
+        // Search shows it once, as a whole.
+        let found = show(Section::Search, "class");
+        assert_eq!(found.rows[1].id, Some(RowId::Event(id)));
+        assert_eq!(found.rows.len(), 2);
     }
 
     #[test]
